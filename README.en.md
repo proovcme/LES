@@ -7,7 +7,7 @@ LES RAG is a desktop app for searching and chatting with your documents. Connect
 
 ## Install on Windows
 
-1. Download the full Windows x64 installer. [LES-RAG-Setup.exe, build 956](https://github.com/proovcme/LES/releases/download/v0.1.3-build.956/LES-RAG-Setup.exe)
+1. Download the full Windows x64 installer. [LES-RAG-Setup.exe](https://github.com/proovcme/LES/releases/latest/download/LES-RAG-Setup.exe)
 2. Run the installer and open **LES RAG** from the Start menu. The installer sets up LES for your Windows user account.
 3. In **Models**, assign an answer model and an embedding model, then add a folder to the knowledge base. [User guide (Russian)](USER_GUIDE.md)
 
@@ -17,7 +17,7 @@ are stored in `%LOCALAPPDATA%\LES Light`.
 
 The full installer works offline when WebView2 Evergreen Runtime is already installed.
 If needed, the installer downloads that component from Microsoft. The LES
-installer is unsigned. [Build 956 release and checksums](https://github.com/proovcme/LES/releases/tag/v0.1.3-build.956)
+installer is unsigned. [Current release and checksums](https://github.com/proovcme/LES/releases/latest)
 
 Installers are published separately from the source code. [All releases](https://github.com/proovcme/LES/releases) · [Source build number](config/version.json)
 

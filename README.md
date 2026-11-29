@@ -7,7 +7,7 @@ LES RAG — настольное приложение для поиска и р�
 
 ## Установка
 
-1. Скачайте полный установщик для Windows x64. [LES-RAG-Setup.exe, сборка 956](https://github.com/proovcme/LES/releases/download/v0.1.3-build.956/LES-RAG-Setup.exe)
+1. Скачайте полный установщик для Windows x64. [LES-RAG-Setup.exe](https://github.com/proovcme/LES/releases/latest/download/LES-RAG-Setup.exe)
 2. Запустите установщик и откройте **LES RAG** из меню «Пуск». Установка выполняется для текущего пользователя.
 3. В разделе **«Модели»** назначьте модель для ответов и модель для поиска, затем добавьте папку в базу знаний. [Руководство](USER_GUIDE.md)
 
@@ -17,7 +17,7 @@ LES RAG — настольное приложение для поиска и р�
 
 Полный EXE можно запустить без сети, если в Windows уже есть WebView2 Evergreen Runtime.
 При необходимости установщик скачает этот компонент Microsoft. Установщик Леса
-выпускается без подписи издателя. [Страница сборки 956 и контрольные суммы](https://github.com/proovcme/LES/releases/tag/v0.1.3-build.956)
+выпускается без подписи издателя. [Текущий выпуск и контрольные суммы](https://github.com/proovcme/LES/releases/latest)
 
 Готовые установщики публикуются отдельными выпусками. [Все выпуски](https://github.com/proovcme/LES/releases) · [Номер сборки исходников](config/version.json)
 
