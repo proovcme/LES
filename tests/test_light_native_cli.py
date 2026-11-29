@@ -159,6 +159,13 @@ def test_cli_tools_and_lifecycle_contract(les):
     marker.unlink()
     assert json.loads(command(les, 'status').stdout)['status'] == 'stopped'
     assert json.loads(command(les, 'stop').stdout)['already_stopped']
+    logs = state / 'logs'
+    logs.mkdir()
+    event = {'event': 'previous_owner_missing', 'details': {'last_seen_alive_at': 100}}
+    (logs / 'supervisor-lifecycle.jsonl').write_text(json.dumps(event) + '\n', encoding='utf-8')
+    assert json.loads(command(les, 'logs').stdout)['logs'] == [
+        {'file': 'supervisor-lifecycle.jsonl', 'events': [event]},
+    ]
 
 
 def test_cli_uses_existing_session_and_creates_new_session(les):
@@ -170,7 +177,8 @@ def test_cli_uses_existing_session_and_creates_new_session(les):
     assert json.loads(command(les, "ask", "Новый вопрос").stdout)["session_id"] == "new-chat"
     calls = les[2]
     assert [item[3] for item in calls if item[1] == "/api/chat"] == [
-        {"question": "Что в 日本語?", "session_id": "saved", "mode": "search", "dataset_ids": ["user-1"]},
+        {"question": "Что в 日本語?", "session_id": "saved", "mode": "search",
+         "dataset_ids": ["user-1"], "retrieval_mode": "indexed"},
         {"question": "Новый вопрос", "session_id": "new-chat", "mode": "agent", "dataset_ids": []},
     ]
     assert all(key is None if path == "/api/light/instance" else key == "test-only-key"
@@ -258,5 +266,19 @@ def test_stdio_mcp_interoperates_with_existing_client(les):
                 answer = await session.call_tool("les_chat", {"question":"Проверь память", "project_id":4})
                 assert answer.structuredContent == {"answer":"Ответ","session_id":"new-chat"}
                 assert les[2][-1][3]["mode"] == "agent" and les[2][-1][3]["project_id"] == 4
+                assert "retrieval_mode" not in les[2][-1][3]
+                indexed = await session.call_tool("les_chat", {
+                    "question":"Где план?", "mode":"search", "dataset_ids":["user-1"],
+                    "target_files":["Папка/План #1.pdf"], "selected_sources_only":True,
+                })
+                assert indexed.structuredContent["answer"] == "Ответ"
+                assert les[2][-1][3]["retrieval_mode"] == "indexed"
+                assert les[2][-1][3]["target_files"] == ["Папка/План #1.pdf"]
+                attached = await session.call_tool("les_chat", {
+                    "question":"Что во вложении?", "mode":"search", "dataset_ids":["user-1"],
+                    "attachment_id":"fixture",
+                })
+                assert attached.structuredContent["answer"] == "Ответ"
+                assert "retrieval_mode" not in les[2][-1][3]
 
     asyncio.run(asyncio.wait_for(run(), timeout=20))

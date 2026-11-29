@@ -1385,6 +1385,9 @@ pub async fn run(
                     journal.checkpoint("token", json!(answer)).await?;
                     sink.emit("token", json!(answer)).await?;
                 }
+                if let Some(last) = contexts.last_mut() {
+                    last["produced_answer"] = json!(true);
+                }
                 let completed = json!({"answer":answer,"response":answer,"sources":names,"source_map":visible,"citation_map":visible,
                     "history_id":journal.history,"latency_sec":started.elapsed().as_secs_f64(),"tokens":terminal["usage"]["completion_tokens"].as_u64().unwrap_or(0),"crag_status":"UNVALIDATED","success":true,
                     "source_scope":{"resolved":turn.scope["resolved_dataset_ids"],"used":visible.as_array().into_iter().flatten().map(|s|s["dataset_id"].clone()).collect::<Vec<_>>()},

@@ -14,7 +14,7 @@ def outputs():
     version = json.loads((ROOT / "config/version.json").read_text(encoding="utf-8"))["product_version"]
     guide = [
         f"# LES RAG {version} — руководство пользователя", "",
-        "Установщики для Windows доступны в [GitHub Releases](https://github.com/proovcme/LES/releases/latest).", "",
+        "Установщики для Windows доступны в [GitHub Releases](https://github.com/proovcme/LES/releases).", "",
     ]
     previous = None
     for _, category, title, body in ARTICLES:

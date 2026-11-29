@@ -144,6 +144,9 @@ pub(super) async fn answer(
                 status = "incomplete";
                 text = "Модель не завершила ответ. Найденные фрагменты доступны ниже.".into();
             } else {
+                if let Some(last) = contexts.last_mut() {
+                    last["produced_answer"] = json!(true);
+                }
                 text =
                     crate::chat::inspection::answer_text(response["text"].as_str().unwrap(), true)
                         .0

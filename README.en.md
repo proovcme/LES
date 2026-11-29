@@ -5,17 +5,35 @@
 
 LES RAG is a desktop app for searching and chatting with your documents. Connect a model, choose a folder in File Explorer, and ask a question. From an answer, you can open the source document at the relevant page.
 
-## Chat and sources
+## Install on Windows
 
-In this demo folder, LES finds an airflow value in a spreadsheet. Below the
-answer, you can see the excerpts sent to the model and a link to row 2 on the
-Ventilation sheet.
+1. Download the full Windows x64 installer. [LES-RAG-Setup.exe, build 956](https://github.com/proovcme/LES/releases/download/v0.1.3-build.956/LES-RAG-Setup.exe)
+2. Run the installer and open **LES RAG** from the Start menu. The installer sets up LES for your Windows user account.
+3. In **Models**, assign an answer model and an embedding model, then add a folder to the knowledge base. [User guide (Russian)](USER_GUIDE.md)
 
-![Answer from the demo folder and the excerpts sent to the model](assets/screenshots/folder-chat-942.png)
+To update, close LES and run the installer for the new build. The application
+goes in `%LOCALAPPDATA%\Programs\LES Light`. History, settings, and indexes
+are stored in `%LOCALAPPDATA%\LES Light`.
 
-Open the citation to see the same row in the original workbook.
+The full installer works offline when WebView2 Evergreen Runtime is already installed.
+If needed, the installer downloads that component from Microsoft. The LES
+installer is unsigned. [Build 956 release and checksums](https://github.com/proovcme/LES/releases/tag/v0.1.3-build.956)
 
-![Source panel showing the Ventilation sheet and the contents of row 2](assets/screenshots/source-row-942.png)
+Installers are published separately from the source code. [All releases](https://github.com/proovcme/LES/releases) · [Source build number](config/version.json)
+
+## What is blocking the handover
+
+> Is the construction document package ready to hand over to the client on December 4? What is blocking it, who is responsible, and when do they need to close each issue?
+
+The demo folder contains a handover schedule, an issue tracker, and coordination
+minutes. LES checks the handover condition against the tracker and lists the two
+blocking issues, their owners, and their deadlines.
+
+![Answer from the project folder with two blocking issues, deadlines, and citations](assets/screenshots/project-release-chat.png)
+
+Open the schedule from the answer to verify the handover condition in the source document.
+
+![Word schedule source view opened from the answer, showing the handover condition](assets/screenshots/project-release-source.png)
 
 ## How search works
 
@@ -42,9 +60,19 @@ retrieval and can return sources without calling the answer model.
 
 [Application architecture](docs/LIGHT_ARCHITECTURE.md) · [Retrieval and RRF](docs/modules/rag-ranking.md) · [Source API and MCP](docs/modules/native-source-mcp.md) · [Release history](docs/RELEASE_LEDGER.md)
 
-## Install and use
+## What LES is built with
 
-- **Windows x64.** [Web and offline installers](https://github.com/proovcme/LES/releases), [terminal setup and commands](docs/public/les-light/README.md#установка). Installing WebView2 requires internet access if it is not already present. The installer is unsigned.
-- **Models.** Connect local Ollama or an OpenAI-compatible API. Assign the answer and embedding models separately. Docker is not required.
-- **Desktop.** The Windows app uses a Svelte chat, Rust API, and Rust background services. Windows downloads Python the first time an approved external skill script runs. Projects, memory, chat profiles, MCP connections, and updates are available from the app.
-- **Integrations.** [MCP, API, and CLI](docs/public/les-light/README.md#для-интеграций) · [Limitations and backlog](docs/BACKLOG.md) · [License](LICENSE).
+- **Desktop.** Tauri and WebView2 host the Svelte and TypeScript interface.
+- **Application.** The Rust runtime starts the local `les-api` and Qdrant processes. The Axum API serves the interface and handles chat, documents, memory, and MCP.
+- **Storage and search.** SQLite stores the catalog, history, memory, and BM25 index. Qdrant searches by embedding. Both stores run on the user's computer.
+- **Document parsing.** PDFium reads PDFs, Windows OCR handles scans, and Calamine reads Excel files. In `les-document-parsers`, Docling parses Word structure and Xberg extracts PDF tables.
+- **Mail.** The Rust API handles IMAP. `LesLightMailPoller.exe` is a read-only C# collector for classic Outlook.
+- **Models.** LES connects to a running Ollama instance or an OpenAI-compatible API.
+- **External skills.** LES downloads a separate Python runtime the first time an approved script runs.
+- **Installation and updates.** NSIS builds the installer. PowerShell verifies the package and handles updates. `les.cmd` runs LES commands, including the MCP server.
+
+DWG, RVT, and IFC require a separate reader bundle. [Preparing the reader bundle](tools/engineering_reader_assets.py)
+
+The full installer contains `light-package.json`, which lists its files and their SHA-256 hashes. [Package build](tools/build_light_package.py) · [Module index](docs/MODULE_INDEX.md) · [Developer guide](docs/public/developer-guide.md)
+
+[MCP, API, and CLI](docs/public/les-light/README.md#для-интеграций) · [Limitations and backlog](docs/BACKLOG.md) · [License](LICENSE)

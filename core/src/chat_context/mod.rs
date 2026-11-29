@@ -138,14 +138,7 @@ fn evidence_render(value: &Value) -> String {
                     render(&first["document_identity"]),
                     blocks
                         .iter()
-                        .map(|b| {
-                            let text = b["text"].as_str().unwrap_or("");
-                            let compact = b["compact_header"].as_str().and_then(|h| {
-                                text.split_once('\n')
-                                    .map(|(_, tail)| format!("{h}\n{tail}"))
-                            });
-                            evidence_text(b, compact.as_deref().unwrap_or(text))
-                        })
+                        .map(compact_evidence_block)
                         .collect::<Vec<_>>()
                         .join("\n\n")
                 );
@@ -168,6 +161,48 @@ fn evidence_render(value: &Value) -> String {
         return evidence_text(value, value["text"].as_str().unwrap_or(""));
     }
     render(value)
+}
+
+fn compact_evidence_block(block: &Value) -> String {
+    let text = block["text"].as_str().unwrap_or("");
+    let compact = block["compact_header"].as_str().and_then(|header| {
+        text.split_once('\n')
+            .map(|(_, tail)| format!("{header}\n{tail}"))
+    });
+    evidence_text(block, compact.as_deref().unwrap_or(text))
+}
+
+pub(crate) fn stored_evidence_excerpt(object: &Value, source_index: u64) -> Option<String> {
+    let text = object["text"].as_str()?;
+    let payload = &object["payload"];
+    match payload["schema"].as_str() {
+        Some("les.evidence-block.v1") => {
+            (payload["source_index"].as_u64() == Some(source_index)).then(|| text.into())
+        }
+        Some("les.evidence-unit.v1") => {
+            let blocks = list(payload, "blocks");
+            let identity = &blocks.first()?["document_identity"];
+            let compact = identity.is_object()
+                && blocks
+                    .iter()
+                    .all(|block| block["document_identity"] == *identity);
+            let excerpts: Vec<_> = blocks
+                .iter()
+                .filter(|block| block["source_index"].as_u64() == Some(source_index))
+                .map(if compact {
+                    compact_evidence_block
+                } else {
+                    evidence_render
+                })
+                .filter(|excerpt| !excerpt.is_empty() && text.contains(excerpt.as_str()))
+                .collect();
+            (!excerpts.is_empty()).then(|| excerpts.join("\n\n"))
+        }
+        _ => text
+            .strip_prefix(&format!("[Источник {source_index}"))
+            .filter(|tail| tail.starts_with([' ', ']']))
+            .map(|_| text.into()),
+    }
 }
 // Prefer the complete reading unit. Assembly supplies explicit, whole-block
 // fallbacks for a smaller round window; coverage still reports missing pages.

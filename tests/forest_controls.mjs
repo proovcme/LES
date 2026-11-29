@@ -15,14 +15,15 @@ class Element {
 const ids=new Map();
 const element=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id)};
 globalThis.document={body:new Element('body'),getElementById:element,createElement:tag=>new Element(tag)};
-globalThis.location={search:''};
+let destination;
+globalThis.location={search:'',assign:url=>{destination=url}};
 globalThis.Option=class extends Element {constructor(text,value){super('option');this.textContent=text;this.value=value}};
 globalThis.ResizeObserver=class {observe(){}};
 globalThis.requestAnimationFrame=()=>1;
 
 const docs=Array.from({length:85},(_,i)=>({id:'graph:'+i,kind:'document',dataset_id:i<80?'a':'b',label:`file${i}.txt`,document_id:i===1?'direct-id':null,status:'INDEXED',chunks:1}));
 const catalog={nodes:[{id:'ds:a',kind:'dataset',label:'One'},{id:'ds:b',kind:'dataset',label:'Two'},...docs]};
-let failure=0, searchResolve=null, delaySearch=false, requests=[];
+let failure=0, requests=[];
 globalThis.fetch=async (route,options)=>{
   requests.push({route,options});
   if(failure)return {ok:false,status:failure};
@@ -31,18 +32,15 @@ globalThis.fetch=async (route,options)=>{
     const query=new URL(route,'http://fixture').searchParams;
     return {ok:true,json:async()=>({documents:[{id:'original:#1',dataset_id:query.get('dataset_id'),file_name:query.get('q'),source_path:''}]})};
   }
-  if(route.endsWith('/search')){
-    const result={ok:true,json:async()=>({chunks:[{doc_name:'file0.txt',metadata:{dataset_id:'a'},content:'Synthetic source',rrf_rank:1}]})};
-    if(delaySearch)return new Promise(resolve=>{searchResolve=()=>resolve(result)});
-    return result;
-  }
   throw new Error('Unexpected route '+route);
 };
 const model='data:text/javascript;base64,'+Buffer.from(fs.readFileSync('qdrant_visualizer/forest-model.js')).toString('base64');
 const sceneCode=fs.readFileSync('qdrant_visualizer/forest-scene.js','utf8').replace(/'\.\/forest-model\.js[^']*'/,JSON.stringify(model));
 const scene='data:text/javascript;base64,'+Buffer.from(sceneCode).toString('base64');
+const preview='data:text/javascript;base64,'+Buffer.from(fs.readFileSync('qdrant_visualizer/index-preview.js')).toString('base64');
 const code=fs.readFileSync('qdrant_visualizer/forest.js','utf8').replace(/'\.\/forest-model\.js[^']*'/,JSON.stringify(model))
-  .replace(/'\.\/forest-scene\.js[^']*'/,JSON.stringify(scene));
+  .replace(/'\.\/forest-scene\.js[^']*'/,JSON.stringify(scene))
+  .replace(/'\.\/index-preview\.js'/,JSON.stringify(preview));
 await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 await new Promise(resolve=>setImmediate(resolve));
 assert.equal(element('documents').children.length,40);
@@ -79,15 +77,10 @@ element('dataset').value='a';element('dataset').onchange();
 
 await element('search-form').onsubmit({preventDefault(){}});
 assert.equal(element('documents').children.length,1);
-const submitted=JSON.parse(requests.findLast(item=>item.route.endsWith('/search')).options.body);
-assert.deepEqual(submitted.dataset_ids,['a']);
-assert.equal(submitted.query,'file0');
-delaySearch=true;
-const pending=element('search-form').onsubmit({preventDefault(){}});
-element('search').value='file79';element('search').oninput();
-searchResolve();await pending;
-assert.equal(element('documents').children.length,1);
-assert.equal(element('documents').children[0].children[1].textContent,'file79.txt');
+const submitted=new URL(destination,'http://fixture/qdrant-visualizer/');
+assert.equal(submitted.pathname,'/qdrant-visualizer/search.html');
+assert.equal(submitted.searchParams.get('dataset'),'a');
+assert.equal(submitted.searchParams.get('q'),'file0');
 
 failure=503;await element('reload').onclick();
 assert.equal(element('reload').disabled,false);

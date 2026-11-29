@@ -45,6 +45,50 @@ def test_source_api_distinguishes_unready_index_from_empty_evidence_without_call
     assert not t.seen, 'Source discovery must not request an answer model'
 
 
+@pytest.mark.parametrize('native_turn', ['rag-small'], indirect=True)
+def test_forest_search_across_datasets_and_indexed_word_preview(native_turn, tmp_path):
+    from docx import Document
+
+    t = native_turn
+    word = tmp_path / 'word'
+    text = tmp_path / 'text'
+    word.mkdir()
+    text.mkdir()
+    original = word / 'pressure.docx'
+    document = Document()
+    document.add_paragraph('INDEX_INSPECTOR Control pressure 17.25 kPa is required.')
+    document.save(original)
+    digest = hashlib.sha256(original.read_bytes()).hexdigest()
+    (text / 'spec.txt').write_text('INDEX_INSPECTOR Control pressure 42.75 kPa is recorded.', encoding='utf-8')
+
+    ids = []
+    for folder in (word, text):
+        dataset = t.client.post('/api/rag/datasets', json={'name': folder.name}).raise_for_status().json()['id']
+        ids.append(dataset)
+        job = t.client.post('/api/rag/index-external', json={
+            'path': str(folder), 'dataset_id': dataset, 'background': True,
+        }).raise_for_status().json()['intake_job_id']
+        wait_for(lambda: t.client.get('/api/light/intake', params={'id': job}).json().get('status') == 'completed', timeout=50)
+
+    route = '/api/rag/sources/call'
+    result = t.client.post(route, json={'tool': 'search_sources', 'args': {
+        'q': 'INDEX_INSPECTOR Control pressure', 'view': 'passages', 'limit': 10,
+    }}).raise_for_status().json()['result']
+    assert {p['source']['dataset_id'] for p in result['passages']} == set(ids)
+    word_id = next(p['source']['doc_id'] for p in result['passages'] if p['source']['dataset_id'] == ids[0])
+
+    replacement = Document()
+    replacement.add_paragraph('A newer original that was never indexed.')
+    replacement.save(original)
+    indexed = t.client.post(route, json={'tool': 'read_source', 'args': {
+        'dataset_id': ids[0], 'doc_id': word_id, 'source_sha256': digest, 'view': 'indexed',
+    }}).raise_for_status().json()['result']
+    assert indexed['document_fragments'] > 0
+    assert any('17.25 kPa' in p['text'] for p in indexed['passages'])
+    assert not any('never indexed' in p['text'] for p in indexed['passages'])
+    assert not t.seen
+
+
 @pytest.mark.parametrize('native_turn',['rag-small'],indirect=True)
 def test_long_original_pdf_page_is_read_as_bounded_units_without_selecting_a_file(native_turn,tmp_path):
     from contextlib import closing
@@ -1176,3 +1220,52 @@ def test_indexed_turn_keeps_source_cards_without_reopening_pdf_or_requiring_labe
     assert 'Control pressure 17.35 kPa' in source['quote']
     raw = t.client.get(source['url'].split('#')[0]).raise_for_status().content
     assert hashlib.sha256(raw).hexdigest() == digest
+
+
+@pytest.mark.parametrize('native_turn', ['rag'], indirect=True)
+def test_indexed_chat_keeps_both_exact_workbook_copies_and_excludes_similar_names(native_turn, tmp_path):
+    from openpyxl import Workbook
+
+    turn = native_turn
+    folder = tmp_path / 'workbooks'
+    question = 'Сравни первые строки двух книг РТ1.xlsx в приложениях Г и Д проекта СЗЗ.'
+    for appendix, filename, value in (
+        ('Г', 'РТ1.xlsx', 'GROUND_TRUTH_G 83.4'),
+        ('Д', 'РТ1.xlsx', 'GROUND_TRUTH_D 72.3'),
+        ('Д', 'РТ11.xlsx', 'WRONG_BOOK 19.2'),
+    ):
+        path = folder / 'Проект СЗЗ' / f'Приложение {appendix}' / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        book = Workbook()
+        sheet = book.active
+        sheet.title = 'Расчет'
+        sheet.append(['Расчёт проекта СЗЗ', 'Первый источник шума'])
+        sheet.append(['Дневное значение на 1000 Гц', value])
+        sheet.append(['Ночное значение на 1000 Гц', 0])
+        if filename == 'РТ11.xlsx':
+            sheet.append([question, value])
+        book.save(path)
+        book.close()
+
+    dataset = turn.client.post('/api/rag/datasets', json={'name': 'Named workbooks'}).raise_for_status().json()['id']
+    job = turn.client.post('/api/rag/index-external', json={
+        'path': str(folder), 'dataset_id': dataset, 'background': True,
+    }).raise_for_status().json()['intake_job_id']
+    wait_for(lambda: turn.client.get('/api/light/intake', params={'id': job}).json().get('status') == 'completed', timeout=50)
+    generic = turn.client.post('/api/rag/sources/call', json={
+        'tool': 'search_sources', 'args': {'q': question, 'dataset_id': dataset, 'limit': 12},
+    }).raise_for_status().json()
+    assert any(source['doc_name'].endswith('/РТ11.xlsx') for source in generic['sources'])
+
+    turn.scripts.append({'text': 'Получены строки обеих книг.'})
+    result = turn.client.post('/api/chat', json={
+        'question': question, 'mode': 'search', 'retrieval_mode': 'indexed',
+        'scope': {'scope_type': 'dataset', 'dataset_ids': [dataset], 'selected_sources_only': False},
+    }).raise_for_status().json()
+    assert len(turn.seen) == 1
+    transferred = '\n'.join(message['content'] for message in turn.seen[0]['messages'])
+    assert 'GROUND_TRUTH_G 83.4' in transferred and 'GROUND_TRUTH_D 72.3' in transferred
+    assert 'WRONG_BOOK' not in transferred and 'РТ11.xlsx' not in transferred
+    workbooks = result['source_map']
+    assert {source['doc_name'].split('/')[-2] for source in workbooks} == {'Приложение Г', 'Приложение Д'}
+    assert all(source['doc_name'].endswith('/РТ1.xlsx') for source in workbooks)

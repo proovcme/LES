@@ -80,25 +80,9 @@ pub(crate) async fn ensure_intake(
     ) {
         return result;
     }
-    let owner = context.clone();
-    let binding = tokio::task::spawn_blocking(move || selected(&owner))
-        .await
-        .map_err(|_| "MODEL_REGISTRY_UNAVAILABLE")??;
-    let revision = &binding["revision"];
-    if revision["locality"] != "loopback" {
+    if !crate::model_registry::probe::refresh_local_embeddings(context.clone(), None).await? {
         return result;
     }
-    let connection = revision["connection_id"]
-        .as_str()
-        .ok_or("MODEL_REGISTRY_UNAVAILABLE")?;
-    crate::model_registry::probe::run(
-        context.clone(),
-        connection,
-        "intake:local-embeddings",
-        &json!({"revision_id":revision["revision_id"],"capabilities":["embeddings"]}),
-        crate::model_registry::probe::Mode::LocalEmbeddings,
-    )
-    .await?;
     ensure(context, allow_remote, false, false, None, true).await
 }
 

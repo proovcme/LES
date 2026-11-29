@@ -7,6 +7,7 @@ fn main() {
             "editor_ready",
             "editor_close_result",
             "pick_folder",
+            "install_uvyazka",
             "update_check",
             "update_install",
         ]),

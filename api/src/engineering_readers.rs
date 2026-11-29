@@ -32,6 +32,7 @@ struct Readers {
     root: PathBuf,
     revision: String,
     dwg: bool,
+    dwg_fallback: bool,
     rvt: bool,
     ifc: bool,
 }
@@ -84,6 +85,14 @@ impl Readers {
         ]
         .iter()
         .all(|name| files.contains_key(*name));
+        let dwg_fallback = cfg!(windows)
+            && [
+                "read-data-wasm.mjs",
+                "read-data-gnu.mjs",
+                "native-decoder/dwgread.exe",
+            ]
+            .iter()
+            .all(|name| files.contains_key(*name));
         let rvt = files.contains_key(rvt_name());
         let ifc = [
             node_name(),
@@ -98,6 +107,7 @@ impl Readers {
             root: reader_directory(root)?,
             revision: les_core::sha256_hex(&bytes),
             dwg,
+            dwg_fallback,
             rvt,
             ifc,
         })
@@ -197,6 +207,7 @@ impl Drop for Scratch {
             "records.jsonl",
             "records.summary.json",
             "dwg.json",
+            "libredwg-native-raw.json",
             "ifc.json",
         ] {
             let _ = fs::remove_file(self.0.join(filename));
@@ -455,22 +466,64 @@ pub(crate) fn read(input: &Value, original: &Path, format: &str) -> Result<Value
     let deadline = Instant::now() + Duration::from_secs(110);
     let (engine, objects, information, limitation) = if format == "dwg" {
         let output = scratch.0.join("dwg.json");
-        run(
-            Command::new(readers.root.join(node_name()))
-                .current_dir(&readers.root)
-                .arg(readers.root.join("read-data.mjs"))
-                .arg(original)
-                .arg(&output),
-            deadline,
-            &output,
-        )?;
-        let value = read_json(&output)?;
-        (
-            "LibreDWG/WASM",
-            dwg_objects(&value)?,
-            json!({"drawing_units":value["units"]}),
-            "Внешние ссылки и вычисленные таблицы DWG могут отсутствовать.",
-        )
+        let decode = |script: &str, until| {
+            run(
+                Command::new(readers.root.join(node_name()))
+                    .current_dir(&readers.root)
+                    .arg(readers.root.join(script))
+                    .arg(original)
+                    .arg(&output)
+                    .arg(dwg_tables::MAX_LINES.to_string()),
+                until,
+                &output,
+            )?;
+            let value = read_json(&output)?;
+            Ok::<_, &'static str>((dwg_objects(&value)?, value["units"].clone()))
+        };
+        let (engine, (projected, units)) = if readers.dwg_fallback {
+            match decode(
+                "read-data-wasm.mjs",
+                Instant::now() + Duration::from_secs(45),
+            ) {
+                Ok(value) => ("LibreDWG/WASM", value),
+                Err(primary) => {
+                    let _ = fs::remove_file(&output);
+                    let backup = decode("read-data-gnu.mjs", deadline);
+                    eprintln!(
+                        "{}",
+                        json!({"event":"dwg_reader_fallback","wasm_code":primary,"native_code":backup.as_ref().err()})
+                    );
+                    (
+                        "LibreDWG/native",
+                        backup.map_err(|secondary| {
+                            if primary == FAILED {
+                                secondary
+                            } else {
+                                primary
+                            }
+                        })?,
+                    )
+                }
+            }
+        } else {
+            ("LibreDWG/WASM", decode("read-data.mjs", deadline)?)
+        };
+        let mut details = json!({"drawing_units":units});
+        if projected.attributes_indexed_separately > 0 {
+            details["attributes_indexed_separately"] =
+                json!(projected.attributes_indexed_separately);
+        }
+        let limitation = if projected.omitted > 0 {
+            details["index_record_limit"] = json!(MAX_OBJECTS);
+            details["records_omitted_by_index_limit"] = json!(projected.omitted);
+            details["model_inserts_omitted_by_index_limit"] = json!(projected.omitted_inserts);
+            "Индекс содержит часть чертежа из-за лимита записей. Полные количества проверяйте в оригинале. Также могут отсутствовать внешние ссылки и вычисленные таблицы."
+        } else if engine == "LibreDWG/native" {
+            "Резервная читалка извлекла сохранённые записи. Восстановление геометрии таблиц, внешние ссылки и вычисленные таблицы могут отсутствовать."
+        } else {
+            "Внешние ссылки и вычисленные таблицы DWG могут отсутствовать."
+        };
+        (engine, projected.objects, details, limitation)
     } else if format == "ifc" {
         let output = scratch.0.join("ifc.json");
         run(

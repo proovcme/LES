@@ -209,7 +209,7 @@ pub(crate) async fn execute(context: Arc<Context>, mut input: Value) -> Response
             used_embedding.set(true);
             let count=texts.as_array().filter(|v|!v.is_empty()).ok_or("EMBEDDING_INPUT_INVALID")?.len();
             if let Some(revision)=input["embedding_execution"]["revision_id"].as_str() {
-                let bytes=runtime.block_on(crate::embedding_inference::execute(context.clone(),&json!({"schema":"les.embedding-inference.v1","revision_id":revision,"inputs":texts,"dimension":dimension,"allow_remote":input["embedding_execution"]["allow_remote"],"response_limit":8*1024*1024,"timeout_seconds":120})))?;
+                let bytes=runtime.block_on(crate::embedding_inference::execute_for_index(context.clone(),&json!({"schema":"les.embedding-inference.v1","revision_id":revision,"inputs":texts,"dimension":dimension,"allow_remote":input["embedding_execution"]["allow_remote"],"response_limit":8*1024*1024,"timeout_seconds":120})))?;
                 vectors(&bytes,count,dimension,model).map_err(str::to_owned)
             } else {
                 if input["embedding"]["backend"]!="sentence_transformers" {return Err("EMBEDDING_NATIVE_EXECUTION_REQUIRED".into());}

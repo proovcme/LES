@@ -244,6 +244,7 @@ pub fn forest(request: &Request) -> Option<Response> {
         "app-nav.css" => include_bytes!("../../qdrant_visualizer/app-nav.css"),
         "forest.js" => include_bytes!("../../qdrant_visualizer/forest.js"),
         "search.js" => include_bytes!("../../qdrant_visualizer/search.js"),
+        "index-preview.js" => include_bytes!("../../qdrant_visualizer/index-preview.js"),
         "forest-model.js" => include_bytes!("../../qdrant_visualizer/forest-model.js"),
         "forest-scene.js" => include_bytes!("../../qdrant_visualizer/forest-scene.js"),
         "navigation.js" => include_bytes!("../../qdrant_visualizer/navigation.js"),

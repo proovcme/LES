@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -287,3 +288,85 @@ def test_desktop_installer_is_per_user_and_registers_only_own_application():
     dialogs = [line for line in source.splitlines() if line.strip().startswith("MessageBox ")]
     assert dialogs
     assert all("/SD IDOK" in line for line in dialogs), "Silent failures must not wait for an invisible dialog"
+
+
+def test_packaged_dwg_reader_projects_search_fields_and_seals_changed_files(tmp_path):
+    from tools import engineering_reader_assets as assets
+
+    original_script = (
+        b'const data=fs.readFileSync(input),reader=await LibreDwg.create();\n'
+        b'const pointer=reader.dwg_read_data(data);\n'
+        + assets.DWG_FIELDS_ANCHOR + b'\n'
+        b'const metadata=transportSafeMetadata({version:1,sections,units:units},diagnostics);\n'
+    )
+    source = tmp_path / 'original'
+    files = {
+        assets.NODE: b'node', assets.RVT: b'rvt', 'read-data.mjs': original_script,
+        (assets.MODULE / 'package.json').as_posix(): b'{"version":"0.8.1"}',
+        (assets.MODULE / 'dist/libredwg-web.js').as_posix(): b'libre',
+        (assets.MODULE / 'wasm/libredwg-web.wasm').as_posix(): b'wasm',
+        **{f'notices/{name}': b'notice' for name in (
+            'Node-LICENSE.txt', 'RVT-LICENSE.txt', 'LibreDWG-LICENSE.txt', 'reader-sources.txt')},
+    }
+    for name, body in files.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    (source / assets.RECEIPT).write_text(json.dumps({'schema': assets.SCHEMA, 'files': assets.inventory(source)}))
+
+    packaged = tmp_path / 'packaged'
+    assets.stage(source, packaged)
+    updated = (packaged / 'read-data.mjs').read_bytes()
+    assert (source / 'read-data.mjs').read_bytes() == original_script
+    assert updated.count(assets.OMIT_PROXY_BYTES) == 1
+    assert updated.startswith(assets.DWG_FIELDS_IMPORT)
+    assert assets.DWG_FIELDS_ANCHOR not in updated
+    assert b'sections:' + assets.DWG_PROJECTION_WITH_LIMIT in updated
+    assert (packaged / assets.DWG_FIELDS_HELPER).read_bytes() == (SCRIPT.parents[3] / 'tools' / assets.DWG_FIELDS_HELPER).read_bytes()
+    receipt = json.loads((packaged / assets.RECEIPT).read_text())
+    assert receipt['files'] == assets.inventory(packaged)
+    assert receipt['files']['read-data.mjs'] == hashlib.sha256(updated).hexdigest()
+    assert assets.DWG_FIELDS_HELPER in receipt['files']
+
+    repackaged = tmp_path / 'repackaged'
+    assets.stage(packaged, repackaged)
+    assert assets.inventory(repackaged) == receipt['files']
+
+    (repackaged / 'read-data-wasm.mjs').write_bytes(updated)
+    (repackaged / 'read-data.mjs').write_bytes(b'// Existing dual-reader launcher')
+    (repackaged / assets.MODULE / 'package.json').write_text('{"version":"0.9.4"}')
+    (repackaged / assets.DWG_FIELDS_HELPER).write_bytes(b'// Previous helper')
+    (repackaged / assets.RECEIPT).write_text(json.dumps({'schema': assets.SCHEMA, 'files': assets.inventory(repackaged)}))
+    refreshed = tmp_path / 'refreshed'
+    assets.stage(repackaged, refreshed)
+    assert (refreshed / assets.DWG_FIELDS_HELPER).read_bytes() == (packaged / assets.DWG_FIELDS_HELPER).read_bytes()
+    assert json.loads((refreshed / assets.RECEIPT).read_text())['files'] == assets.inventory(refreshed)
+
+
+def test_dwg_projection_preserves_search_and_layout_table_records():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node is needed for DWG transport projection')
+    helper = (SCRIPT.parents[3] / 'tools/dwg-search-fields.mjs').as_uri()
+    script = f"""
+        import {{ projectDwgSearchFields }} from {json.dumps(helper)};
+        const {{elements}} = projectDwgSearchFields({{
+          layers: [], layouts: [{{paperSpaceTableId: 'A'}}],
+          blocks: [{{handle: 'B', name: '*T1'}}],
+          elements: [
+            {{type: 'LINE', handle: 'model', ownerBlockRecordSoftId: 'M'}},
+            {{type: 'CIRCLE', handle: 'circle', ownerBlockRecordSoftId: 'A'}},
+            {{type: 'LINE', handle: 'layout-grid', ownerBlockRecordSoftId: 'A'}},
+            {{type: 'LINE', handle: 'overflow-marker', ownerBlockRecordSoftId: 'A'}},
+            {{type: 'LINE', handle: 'unused-after-overflow', ownerBlockRecordSoftId: 'A'}},
+            {{type: 'LINE', handle: 'block-grid', ownerBlockRecordSoftId: 'B'}},
+            {{type: 'ACAD_TABLE', handle: 'sheet-table', ownerBlockRecordSoftId: 'A'}},
+            {{type: 'INSERT', handle: 'insert', ownerBlockRecordSoftId: 'M'}},
+            {{type: 'MTEXT', handle: 'label', text: {{text: 'Room'}}}},
+            {{type: 'CIRCLE', handle: 'named', name: 'Saved field'}},
+          ]
+        }}, 1);
+        console.log(JSON.stringify(elements.map(record => record.handle)));
+    """
+    result = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, check=True)
+    assert json.loads(result.stdout) == ['layout-grid', 'overflow-marker', 'block-grid', 'sheet-table', 'insert', 'label', 'named']

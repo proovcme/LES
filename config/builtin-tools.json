@@ -1335,9 +1335,11 @@
             "type": "string",
             "enum": [
               "text",
+              "indexed",
               "parts",
               "part"
-            ]
+            ],
+            "description": "indexed shows only saved search fragments, including for Word."
           },
           "part_id": {
             "type": "string",
@@ -1418,9 +1420,11 @@
             "type": "string",
             "enum": [
               "text",
+              "indexed",
               "parts",
               "part"
-            ]
+            ],
+            "description": "indexed shows only saved search fragments, including for Word."
           },
           "part_id": {
             "type": "string",

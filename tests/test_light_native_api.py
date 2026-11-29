@@ -667,6 +667,26 @@ def test_native_context_report_and_isolation_are_scoped_and_redact_private_secti
     assert actual['free'] == actual['budget'] - actual['used']
     assert 'private-' not in response.text
     assert 'Длинный файл Длинный файл' not in response.text
+
+    def native_block(index, text):
+        return {'schema': 'les.evidence-block.v1', 'source_index': index, 'plain_excerpt': True, 'text': text}
+
+    row = 'S18R1 C1: 48,3 м²'
+    other_row = 'S21R1 C1: 52,7 м²'
+    group = {'schema': 'les.evidence-unit.v1', 'blocks': [native_block(18, row), native_block(21, other_row)]}
+    native = {**call, 'purpose': 'native_chat', 'visible_sources': [{'index': 18, 'doc_name': 'Экспликация.xlsx'},
+                                                                      {'index': 21, 'doc_name': 'Экспликация.xlsx'}],
+              'sections': [{'kind': 'evidence', 'tokens': 40, 'objects': [{'text': row + '\n\n' + other_row, 'payload': group}]},
+                           {'kind': 'working_memory', 'tokens': 30, 'objects': [{'text': 'private-memory'}]}]}
+    historical_native = {'contexts': [{'delivery': 'confirmed', 'context': native}]}
+    with sqlite3.connect(database) as conn:
+        conn.execute('INSERT INTO chat_history VALUES (2,?,?,?,?)', (sid, 'Вопрос', 'Ответ', json.dumps(historical_native)))
+    response = client.get(path + '/report', params={'history_id': 2})
+    actual, = response.json()['calls']
+    assert actual['purpose'] == 'native_chat' and actual['delivery'] == 'confirmed'
+    assert [source['model_excerpt'] for source in actual['sources']] == [row, other_row]
+    assert 'private-memory' not in response.text
+
     assert client.get(path + '/messages').json() == []
     change = {'history_id': 1, 'role': 'assistant', 'excluded': True}
     assert client.put(path + '/messages', json=change).json() == [{'history_id': 1, 'role': 'assistant'}]

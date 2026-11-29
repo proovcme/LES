@@ -77,7 +77,7 @@ pub fn list() -> Value {
                    "expected_revision":{"type":"string"},"text":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},
                    "history_id":{"type":"string"},"side":{"enum":["before","after"]},"reason":{"type":"string"}})),
         tool("read_chat_folder","Подготовить вложение папки для les_chat. Сканирует разрешённый источник в пределах лимитов чтения Леса.",false,false,&["path"],json!({"path":folder})),
-        tool("les_chat","Начать или продолжить диалог в Лесе. Использует назначенную модель, историю, память, источники, навыки и инструменты чата. Может выполнять действия по вашему запросу.",false,true,&["question"],
+        tool("les_chat","Начать или продолжить диалог в Лесе. Для ответа по индексированному набору передайте mode=search и dataset_ids. Для поиска и чтения без модели ответов используйте search_sources и read_source. Режим agent может выполнять действия по запросу.",false,true,&["question"],
             json!({"question":{"type":"string","minLength":1,"maxLength":20000},"session_id":{"type":"string"},"project_id":project,
                 "dataset_ids":{"type":"array","items":{"type":"string"}},"target_files":{"type":"array","items":{"type":"string"}},
                 "attachment_id":{"type":"string"},
@@ -189,6 +189,12 @@ fn chat(api: &Api, args: &Value) -> Result<Value> {
                 .is_some_and(|rows| rows.iter().any(|row| row["id"] == *id))
         }) {
             return Err("Набор не найден среди пользовательских данных Леса.".into());
+        }
+        if mode == Some("search")
+            && !ids.is_empty()
+            && request.get("attachment_id").is_none_or(Value::is_null)
+        {
+            request.insert("retrieval_mode".into(), json!("indexed"));
         }
         request.insert("dataset_ids".into(), json!(ids));
     }

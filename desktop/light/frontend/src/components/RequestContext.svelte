@@ -20,7 +20,7 @@
     checkpoint: 'Сводка диалога', working_memory: 'Рабочая память', dialogue: 'История диалога',
   };
   const callName = (item: ContextReportCall) => item.produced_answer || item.purpose === 'answer'
-    ? 'Ответ' : 'Выбор инструментов';
+    ? 'Ответ' : item.purpose === 'tool_decision' ? 'Выбор инструментов' : 'Запрос';
 
   async function load() {
     if (loading || calls) return;
@@ -72,7 +72,7 @@
         {#if call.provider_prompt_tokens !== null}<div><dt>Входных токенов по данным модели</dt><dd>{number.format(call.provider_prompt_tokens)}</dd></div>{/if}
       </dl>
       {#if call.sources.length}
-        <p class="sources-title">{call.delivery === 'prepared' ? 'Источники в подготовленном пакете' : 'Источники в запросе'}</p>
+        <p class="sources-title">{call.delivery === 'prepared' ? 'Источники в подготовленном пакете' : 'Фрагменты, переданные модели'}</p>
         <ul class="context-sources">
           {#each call.sources as source (source.index)}
             <li>

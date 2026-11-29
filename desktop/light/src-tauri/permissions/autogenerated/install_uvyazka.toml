@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-uvyazka"
+description = "Enables the install_uvyazka command without any pre-configured scope."
+commands.allow = ["install_uvyazka"]
+
+[[permission]]
+identifier = "deny-install-uvyazka"
+description = "Denies the install_uvyazka command without any pre-configured scope."
+commands.deny = ["install_uvyazka"]

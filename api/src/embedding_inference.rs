@@ -9,7 +9,37 @@ use axum::{
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
+
+mod ollama_http;
+
 pub const PATH: &str = "/api/light/internal-inference/embeddings";
+
+pub(crate) fn windows_ollama_batch_limit(resolved: &model_runtime::Resolved) -> Option<u64> {
+    (cfg!(windows)
+        && resolved.endpoint.locality == "loopback"
+        && resolved.snapshot["transport_options"]["embedding_protocol"] == "native_embedding_v1"
+        && std::env::var_os("LES_NATIVE_EMBEDDING_SPEC").is_none())
+    .then_some(16)
+}
+
+async fn resolve(context: &Context, revision: &str) -> Result<model_runtime::Resolved, String> {
+    let database = context.database.clone();
+    let revision = revision.to_owned();
+    let env = std::env::var_os("LES_ENV_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| context.state_root.join(".env"));
+    tokio::task::spawn_blocking(move || {
+        let value =
+            les_core::catalog::execute(&json!({"schema":"les.catalog.v1","database":database,
+                    "action":"model_execution_snapshot","arguments":{"revision_id":revision}}));
+        if value["status"] != "completed" {
+            return Err("MODEL_REGISTRY_UNAVAILABLE".into());
+        }
+        model_runtime::resolve(&value["value"], "embeddings", &env)
+    })
+    .await
+    .map_err(|_| "MODEL_RUNTIME_UNAVAILABLE")?
+}
 
 pub(crate) async fn release_owned(context: Arc<Context>, revision: &str) -> Result<bool, String> {
     // Only release the exact loopback Ollama embedding model used by this batch.
@@ -17,16 +47,7 @@ pub(crate) async fn release_owned(context: Arc<Context>, revision: &str) -> Resu
     if std::env::var_os("LES_NATIVE_EMBEDDING_SPEC").is_some() {
         return Ok(false);
     }
-    let database = context.database.clone();
-    let revision = revision.to_owned();
-    let env = std::env::var_os("LES_ENV_PATH")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| context.state_root.join(".env"));
-    let resolved=tokio::task::spawn_blocking(move|| {
-        let value=les_core::catalog::execute(&json!({"schema":"les.catalog.v1","database":database,"action":"model_execution_snapshot","arguments":{"revision_id":revision}}));
-        if value["status"]!="completed"{return Err("MODEL_REGISTRY_UNAVAILABLE".into());}
-        model_runtime::resolve(&value["value"],"embeddings",&env)
-    }).await.map_err(|_|"MODEL_RUNTIME_UNAVAILABLE")??;
+    let resolved = resolve(&context, revision).await?;
     if resolved.endpoint.locality != "loopback"
         || resolved.snapshot["transport_options"]["embedding_protocol"] != "native_embedding_v1"
     {
@@ -106,6 +127,21 @@ pub async fn handle(context: Arc<Context>, request: Request) -> Response {
     }
 }
 pub(crate) async fn execute(context: Arc<Context>, value: &Value) -> Result<Vec<u8>, String> {
+    execute_inner(context, value, false).await
+}
+
+pub(crate) async fn execute_for_index(
+    context: Arc<Context>,
+    value: &Value,
+) -> Result<Vec<u8>, String> {
+    execute_inner(context, value, true).await
+}
+
+async fn execute_inner(
+    context: Arc<Context>,
+    value: &Value,
+    defer_file: bool,
+) -> Result<Vec<u8>, String> {
     let permit = context
         .workspace_slots
         .clone()
@@ -128,23 +164,32 @@ pub(crate) async fn execute(context: Arc<Context>, value: &Value) -> Result<Vec<
     let revision = value["revision_id"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256)
-        .ok_or("INFERENCE_SELECTOR_INVALID")?
-        .to_owned();
-    let database = context.database.clone();
-    let env_path = std::env::var_os("LES_ENV_PATH")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| context.state_root.join(".env"));
-    let resolved = tokio::task::spawn_blocking(move || {
-        let result =
-            les_core::catalog::execute(&json!({"schema":"les.catalog.v1","database":database,
-            "action":"model_execution_snapshot","arguments":{"revision_id":revision}}));
-        if result["status"] != "completed" {
-            return Err("MODEL_REGISTRY_UNAVAILABLE".into());
+        .ok_or("INFERENCE_SELECTOR_INVALID")?;
+    let resolved = match resolve(&context, revision).await {
+        Err(code)
+            if defer_file
+                && matches!(
+                    code.as_str(),
+                    "CAPABILITY_SNAPSHOT_STALE" | "CAPABILITY_SNAPSHOT_MISSING"
+                ) =>
+        {
+            if !crate::model_registry::probe::refresh_local_embeddings(
+                context.clone(),
+                Some(revision),
+            )
+            .await?
+            {
+                return Err(code);
+            }
+            let refreshed = resolve(&context, revision).await?;
+            eprintln!(
+                "{}",
+                json!({"event":"embedding_capability_refreshed","reason":code})
+            );
+            refreshed
         }
-        model_runtime::resolve(&result["value"], "embeddings", &env_path)
-    })
-    .await
-    .map_err(|_| "MODEL_RUNTIME_UNAVAILABLE")??;
+        result => result?,
+    };
     if resolved.endpoint.locality == "remote" && value["allow_remote"] != true {
         return Err("CLOUD_CONSENT_REQUIRED".into());
     }
@@ -220,38 +265,58 @@ pub(crate) async fn execute(context: Arc<Context>, value: &Value) -> Result<Vec<
             };
             body["options"] = json!({"num_ctx":resolved.profile["input_token_limit"]});
         }
-        let reply = crate::model_http::open(
-            url,
-            resolved.endpoint.addresses.clone(),
-            resolved.authorization.clone(),
-            body.to_string().into_bytes(),
-            Duration::from_secs(seconds),
-            false,
-        )
-        .await?;
-        if !reply.status.is_success() {
-            return Err(format!("UPSTREAM_HTTP_ERROR: {}", reply.status.as_u16()));
-        }
-        let mut source = reply.source;
-        let mut bytes = Vec::new();
-        while let Some(part) = source.next().await {
-            let part = part?;
-            if bytes.len() + part.len() > bytes_limit {
-                return Err("UPSTREAM_RESPONSE_TOO_LARGE".into());
+        let timeout = Duration::from_secs(seconds);
+        let request = body.to_string().into_bytes();
+        let send = |request| {
+            crate::model_http::open(
+                url.clone(),
+                resolved.endpoint.addresses.clone(),
+                resolved.authorization.clone(),
+                request,
+                timeout,
+                false,
+            )
+        };
+        if native {
+            let local = resolved.endpoint.locality == "loopback";
+            let raw = tokio::time::timeout(
+                timeout,
+                ollama_http::request(local, defer_file, count, bytes_limit, || {
+                    send(request.clone())
+                }),
+            )
+            .await
+            .map_err(|_| "UPSTREAM_TIMEOUT")?
+            .map_err(|failure| failure.code(local && defer_file))?;
+            (raw, ollama_embed::Format::Ollama)
+        } else {
+            let reply = send(request).await?;
+            if !reply.status.is_success() {
+                return Err(format!("UPSTREAM_HTTP_ERROR: {}", reply.status.as_u16()));
             }
-            bytes.extend_from_slice(&part);
+            (
+                read_body(reply.source, bytes_limit).await?,
+                ollama_embed::Format::OpenAi,
+            )
         }
-        (
-            bytes,
-            if native {
-                ollama_embed::Format::Ollama
-            } else {
-                ollama_embed::Format::OpenAi
-            },
-        )
     };
     if raw.len() > bytes_limit {
         return Err("UPSTREAM_RESPONSE_TOO_LARGE".into());
     }
     ollama_embed::encode(&raw, count, format).map_err(str::to_owned)
+}
+
+async fn read_body(
+    mut source: crate::model_http::Source,
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    while let Some(part) = source.next().await {
+        let part = part?;
+        if part.len() > limit - bytes.len() {
+            return Err("UPSTREAM_RESPONSE_TOO_LARGE");
+        }
+        bytes.extend_from_slice(&part);
+    }
+    Ok(bytes)
 }

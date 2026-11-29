@@ -39,19 +39,30 @@ pub(super) fn read(conn: &Connection, sid: &str, id: i64) -> Result<Value> {
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default();
-    let calls: Vec<_> = items(&trace["context_governor"]["calls"])
-        .filter_map(project_call)
-        .collect();
+    let calls = report_calls(&trace);
     Ok(json!({"calls":calls}))
+}
+
+fn report_calls(trace: &Value) -> Vec<Value> {
+    let native: Vec<_> = items(&trace["contexts"])
+        .filter_map(|round| project_call(&round["context"], round["produced_answer"] == true))
+        .collect();
+    if native.is_empty() {
+        items(&trace["context_governor"]["calls"])
+            .filter_map(|call| project_call(call, call["produced_answer"] == true))
+            .collect()
+    } else {
+        native
+    }
 }
 
 fn items(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-fn project_call(call: &Value) -> Option<Value> {
+fn project_call(call: &Value, produced_answer: bool) -> Option<Value> {
     let purpose = call["purpose"].as_str()?;
-    if !matches!(purpose, "answer" | "tool_decision") {
+    if !matches!(purpose, "answer" | "tool_decision" | "native_chat") {
         return None;
     }
     let delivery = match call["delivery"].as_str() {
@@ -89,7 +100,7 @@ fn project_call(call: &Value) -> Option<Value> {
         })
         .collect();
     Some(json!({
-        "purpose":purpose,"delivery":delivery,"produced_answer":call["produced_answer"] == true,
+        "purpose":purpose,"delivery":delivery,"produced_answer":produced_answer && delivery != "prepared",
         "used":used,"budget":budget,"free":budget.saturating_sub(used),
         "generation_reserve":call["generation_reserve_tokens"].as_u64(),
         "safety_reserve":call["safety_reserve_tokens"].as_u64(),
@@ -127,16 +138,13 @@ fn project_source(source: &Value, call: &Value) -> Option<Value> {
             ],
         )),
     );
-    let prefix = format!("[Источник {index}");
-    let evidence = items(&call["sections"])
+    let excerpts: Vec<_> = items(&call["sections"])
         .filter(|section| section["kind"] == "evidence")
         .flat_map(|section| items(&section["objects"]))
-        .filter_map(|object| object["text"].as_str())
-        .find(|text| {
-            text.strip_prefix(&prefix)
-                .is_some_and(|tail| tail.starts_with([' ', ']']))
-        });
-    if let Some(evidence) = evidence {
+        .filter_map(|object| crate::chat_context::stored_evidence_excerpt(object, index))
+        .collect();
+    if !excerpts.is_empty() {
+        let evidence = excerpts.join("\n\n");
         let mut chars = evidence.chars();
         let excerpt: String = chars.by_ref().take(12_000).collect();
         result.insert("model_excerpt".into(), excerpt.into());

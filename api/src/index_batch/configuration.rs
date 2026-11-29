@@ -263,6 +263,10 @@ pub(crate) fn intake(
     {
         return Err("EMBEDDING_INDEX_MODEL_MISMATCH");
     }
+    if let Some(limit) = crate::embedding_inference::windows_ollama_batch_limit(&resolved) {
+        let batch = input["embed_batch"].as_u64().ok_or("INDEX_BATCH_INVALID")?;
+        input["embed_batch"] = json!(batch.min(limit));
+    }
     input["embedding_execution"] = json!({"revision_id":resolved.revision["revision_id"],"allow_remote":job["watch"]["automatic"]!=1 && resolved.endpoint.locality=="remote"});
     input["schema"] = json!("les.index-batch.v1");
     input["database"] = json!(context.database);
