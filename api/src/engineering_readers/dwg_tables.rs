@@ -2,7 +2,7 @@
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_LINES: usize = 6_000;
+pub(super) const MAX_LINES: usize = 6_000;
 const MAX_COLUMNS: usize = 32;
 const MAX_ROWS: usize = 512;
 

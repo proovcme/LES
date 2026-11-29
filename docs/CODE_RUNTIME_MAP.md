@@ -19,7 +19,7 @@
 | Метрика | Значение |
 | --- | --- |
 | Python-файлов под git | 471 |
-| Строк Python | 95125 |
+| Строк Python | 95474 |
 | PRODUCT_REACHABLE | 100 |
 | TEST_OR_TOOL_ONLY | 371 |
 | DORMANT_CANDIDATE | 0 |

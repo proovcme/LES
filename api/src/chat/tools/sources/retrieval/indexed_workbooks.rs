@@ -1,5 +1,6 @@
 //! Resolve explicitly named workbooks and combine their rows with corpus search.
 use super::*;
+use std::collections::BTreeSet;
 
 fn words(value: &str) -> impl Iterator<Item = String> + '_ {
     value
@@ -8,19 +9,26 @@ fn words(value: &str) -> impl Iterator<Item = String> + '_ {
         .map(|word| word.to_lowercase().replace('ё', "е"))
 }
 
-pub(super) async fn named(context: Arc<Context>, turn: &SourceContext) -> Result<Option<Value>> {
-    let question = turn.request["question"].as_str().unwrap_or("");
-    let datasets = turn.scope["resolved_dataset_ids"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let names: std::collections::BTreeSet<_> = question
+pub(super) fn names(question: &str) -> BTreeSet<String> {
+    question
         .split(|c: char| !(c.is_alphanumeric() || "._-".contains(c)))
         .map(|word| word.trim_matches('.'))
         .filter(|word| super::original_reader(word) == "read_excel_source")
         .map(str::to_lowercase)
         .take(4)
-        .collect();
+        .collect()
+}
+
+pub(super) async fn named(
+    context: Arc<Context>,
+    turn: &SourceContext,
+    names: &BTreeSet<String>,
+) -> Result<Option<Value>> {
+    let question = turn.request["question"].as_str().unwrap_or("");
+    let datasets = turn.scope["resolved_dataset_ids"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if names.is_empty() || datasets.is_empty() {
         return Ok(None);
     }
@@ -45,7 +53,7 @@ pub(super) async fn named(context: Arc<Context>, turn: &SourceContext) -> Result
                     .as_str()?
                     .rsplit_once('/')
                     .unwrap_or(("", doc["file_name"].as_str()?));
-                if file.to_lowercase() != name
+                if file.to_lowercase() != name.as_str()
                     || doc["status"] != "INDEXED"
                     || !doc["id"].is_string()
                     || (!selected.is_empty() && !selected.contains(&doc["file_name"]))
@@ -64,6 +72,7 @@ pub(super) async fn named(context: Arc<Context>, turn: &SourceContext) -> Result
                 .then_with(|| a.1["file_name"].as_str().cmp(&b.1["file_name"].as_str()))
         });
         let best = documents.first().map_or(0, |v| v.0);
+        let compare_copies = documents.iter().filter(|item| item.0 == best).count() > 1;
         for (_, doc) in documents
             .into_iter()
             .filter(|item| item.0 == best)
@@ -95,13 +104,22 @@ pub(super) async fn named(context: Arc<Context>, turn: &SourceContext) -> Result
                         super::super::workbook::read_indexed(context.clone(), turn, &first).await?
                     {
                         if let Some(mut head) = preview["result"]["passages"].as_array().cloned() {
-                            head.retain(|h| {
-                                !rows.iter().any(|p| {
-                                    h["source"]["sheet_name"] == p["source"]["sheet_name"]
-                                        && h["source"]["row"] == p["source"]["row"]
-                                })
-                            });
-                            rows.append(&mut head);
+                            if compare_copies {
+                                // Source names and column headings in each copy
+                                // precede its fuzzy matches in a comparison.
+                                rows.retain(|row| {
+                                    !head.iter().any(|h| same_row(&h["source"], &row["source"]))
+                                });
+                                head.append(&mut rows);
+                                rows = head;
+                            } else {
+                                head.retain(|h| {
+                                    !rows
+                                        .iter()
+                                        .any(|row| same_row(&h["source"], &row["source"]))
+                                });
+                                rows.append(&mut head);
+                            }
                         }
                     }
                 }
@@ -114,12 +132,7 @@ pub(super) async fn named(context: Arc<Context>, turn: &SourceContext) -> Result
     if batches.is_empty() {
         return Ok(None);
     }
-    // Keep the physical rows of each book together, with room for every book.
-    let per_book = 20 / batches.len();
-    let passages: Vec<_> = batches
-        .into_iter()
-        .flat_map(|rows| rows.into_iter().take(per_book))
-        .collect();
+    let passages = balance_books(batches);
     let sources = passages.iter().map(|row| row["source"].clone()).collect();
     Ok(Some(envelope(
         "search_sources",
@@ -127,6 +140,31 @@ pub(super) async fn named(context: Arc<Context>, turn: &SourceContext) -> Result
         json!({"passages":passages,"coverage":"bounded","selection_policy":{"named_workbooks":true}}),
         sources,
     )))
+}
+
+fn balance_books(batches: Vec<Vec<Value>>) -> Vec<Value> {
+    let per_book = 20 / batches.len();
+    let mut batches: Vec<_> = batches.into_iter().map(Vec::into_iter).collect();
+    let mut passages = Vec::new();
+    for _ in 0..per_book {
+        passages.extend(batches.iter_mut().filter_map(Iterator::next));
+    }
+    passages
+}
+
+pub(super) fn remove_unrequested_books(result: &mut Value, names: &BTreeSet<String>) {
+    if names.is_empty() {
+        return;
+    }
+    if let Some(passages) = result["result"]["passages"].as_array_mut() {
+        passages.retain(|p| {
+            let file = p["source"]["doc_name"].as_str().unwrap_or("");
+            let basename = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            super::original_reader(basename) != "read_excel_source"
+                || names.contains(&basename.to_lowercase())
+        });
+        update_count(result);
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +194,34 @@ mod tests {
             true
         );
     }
+
+    #[test]
+    fn explicit_book_name_excludes_similarly_named_workbooks() {
+        let row = |name| json!({"source":{"doc_name":name}});
+        let good_g = row("Г/РТ1.xlsx");
+        let good_d = row("Д/рт1.XLSX");
+        let misleading = row("Д/РТ11.xlsx");
+        let diagram = row("РТ1.pdf");
+        let mut result = json!({"result":{"passages":[good_g, misleading, diagram, good_d]}});
+        remove_unrequested_books(&mut result, &names("Сравнить две книги РТ1.xlsx."));
+        assert_eq!(
+            result["result"]["passages"],
+            json!([good_g, diagram, good_d])
+        );
+        assert_eq!(result["result"]["included_fragments"], 3);
+    }
+
+    #[test]
+    fn both_named_copies_reach_the_start_of_the_context() {
+        let a = (1..=10).map(|row| json!(["first", row])).collect();
+        let b = (1..=10).map(|row| json!(["second", row])).collect();
+        let result = balance_books(vec![a, b]);
+        assert_eq!(
+            json!(result[..4]),
+            json!([["first", 1], ["second", 1], ["first", 2], ["second", 2]])
+        );
+        assert_eq!(result.len(), 20);
+    }
 }
 
 pub(super) fn merge_named(result: &mut Value, mut named: Value) {
@@ -169,6 +235,7 @@ pub(super) fn merge_named(result: &mut Value, mut named: Value) {
         .iter()
         .filter_map(|passage| passage["source"]["doc_id"].as_str())
         .collect();
+    let book_count = named_docs.len().max(1);
     let (other, same_book): (Vec<_>, Vec<_>) =
         std::mem::take(passages).into_iter().partition(|passage| {
             passage["source"]["doc_id"]
@@ -182,14 +249,19 @@ pub(super) fn merge_named(result: &mut Value, mut named: Value) {
             !named.iter().any(|row| same_row(&row["source"], source))
         })
         .collect();
-    // One named row and one hit from the rest of the dataset fit near the head
-    // of the model window even when a long book would fill the whole budget.
-    let count = named.len().max(other.len());
-    let mut rows = std::mem::take(named).into_iter();
-    let mut other = other.into_iter();
-    for _ in 0..count {
-        passages.extend(rows.next());
-        passages.extend(other.next());
+    if book_count > 1 {
+        // Keep comparison rows ahead of general hits, which would otherwise
+        // crowd out one of the named books in the model window.
+        passages.append(named);
+        passages.extend(other);
+    } else {
+        let count = named.len().max(other.len());
+        let mut rows = std::mem::take(named).into_iter();
+        let mut other = other.into_iter();
+        for _ in 0..count {
+            passages.extend(rows.next());
+            passages.extend(other.next());
+        }
     }
     passages.extend(same_book);
     update_count(result);

@@ -9,6 +9,7 @@ pub const RECORD_SCHEMA: &str = "les.rvt-record.v1";
 pub const DWG_RECORD_SCHEMA: &str = "les.dwg-insert.v1";
 pub const DWG_TABLE_ROW_SCHEMA: &str = "les.dwg-table-row.v1";
 pub const MAX_OBJECTS: usize = 5000;
+pub const MAX_OBJECT_BYTES: usize = 128 * 1024;
 const INVALID: &str = "ENGINEERING_SNAPSHOT_INVALID";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -133,7 +134,7 @@ fn validate_objects(value: &Value, limit: usize) -> Result<()> {
         if !seen.insert(id) || !object["properties"].is_object() {
             return Err(INVALID);
         }
-        if serde_json::to_vec(object).map_err(|_| INVALID)?.len() > 128 * 1024 {
+        if serde_json::to_vec(object).map_err(|_| INVALID)?.len() > MAX_OBJECT_BYTES {
             return Err("ENGINEERING_OBJECT_LIMIT");
         }
     }

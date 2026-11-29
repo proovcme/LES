@@ -52,6 +52,7 @@ def test_search_lab_links_exact_workbook_row():
         append(...nodes) { this.children.push(...nodes); }
         addEventListener(type, action) { this[type] = action; }
         setAttribute() {}
+        removeAttribute() {}
         replaceChildren() { this.children = []; }
       }
       const fields = new Map();
@@ -63,20 +64,49 @@ def test_search_lab_links_exact_workbook_row():
         },
       };
       const hash = 'a'.repeat(64);
-      globalThis.fetch = async (url)=>({ok:true, json:async ()=> url.endsWith('/datasets') ? [] : {
-        chunks:[{doc_id:'id',doc_name:'Таблица.xlsx',content:'Сумма 12',
-          metadata:{dataset_id:'test',source_sha256:hash,sheet_name:'Лист №1',row:12}}],
+      globalThis.location = new URL('http://localhost/qdrant-visualizer/search.html');
+      globalThis.history = {replaceState() {}};
+      const requests = [];
+      globalThis.fetch = async (url, options)=>({ok:true, json:async ()=> {
+        if (url === '/api/light/library') return {datasets:[]};
+        assert.equal(url, '/api/rag/sources/call');
+        const requested = JSON.parse(options.body);
+        requests.push(requested);
+        if (requested.args.doc_id === 'dwg') return {result:{total_fragments:1, next_offset:null, index_revision:'r1',
+          passages:[{text:'Подпись на листе',source:{doc_id:'dwg',doc_name:'План.dwg',dataset_id:'test',
+            model_locator:{coverage:{details:{records_omitted_by_index_limit:14}}}}}]}};
+        return {result:{document_fragments:2, total_fragments:1, next_offset:null, index_revision:'r1',
+          passages:[{text:'Сумма 12',source:{doc_id:'id',doc_name:'Таблица.xlsx',dataset_id:'test',
+            source_sha256:hash,sheet_name:'Лист №1',row:12}}]}};
       }});
-      const source = readFileSync('qdrant_visualizer/search.js', 'utf8');
+      const preview='data:text/javascript;base64,'+Buffer.from(readFileSync('qdrant_visualizer/index-preview.js')).toString('base64');
+      const source = readFileSync('qdrant_visualizer/search.js', 'utf8')
+        .replace("'./index-preview.js'",JSON.stringify(preview));
       await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
-      document.getElementById('lab-question').value='строка 12';
-      await fields.get('lab-form').submit({preventDefault(){}});
-      const [,list] = fields.get('lab-results').children;
+      fields.get('lab-question').value='строка 12';
+      fields.get('lab-form').submit({preventDefault(){}});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(requests[0],{tool:'search_sources',args:{q:'строка 12',view:'passages',limit:12,max_chars:9600}});
+      const [card] = fields.get('lab-results').children;
+      const list = card.children.find(node => node.tag === 'ul');
       const anchor = list.children[0].children.find(node=>node.tag==='a');
+      const details = card.children.find(node => node.tag === 'details' && node.children[0].textContent === 'Что в индексе');
+      details.open=true;
+      details.toggle();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(requests[1],{tool:'read_source',args:{doc_id:'id',dataset_id:'test',view:'indexed',limit:8,max_chars:7200,source_sha256:hash}});
+      assert.equal(details.children.find(node=>node.tag==='ul').children.length,1);
+      assert.match(details.children.find(node=>node.tag==='p').textContent,/1 из 1 фрагментов для просмотра.*2/);
       const original = new URL(anchor.href, 'http://localhost');
       assert.equal(original.pathname, '/api/documents/by-id/id/viewer');
       assert.equal(original.searchParams.get('locator'), 'Лист №1!R12');
       assert.equal(original.searchParams.get('source_sha256'), hash);
+      const {indexPreview} = await import(preview);
+      const limited = indexPreview({docId:'dwg',datasetId:'test'});
+      limited.open=true;
+      limited.toggle();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.match(limited.children.find(node=>node.tag==='p').textContent,/В поиске часть чертежа/);
     """
     run = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script], cwd=ROOT,
                          capture_output=True, encoding="utf-8")
@@ -147,4 +177,4 @@ def test_forest_is_same_origin_and_has_keyboard_alternative():
     assert 'id="forest" tabindex="0"' in page and 'aria-describedby="forest-instructions"' in page
     assert "AbortSignal.timeout(30000)" in script
     assert 'id="documents"' in page and "aria-pressed" in script
-    assert "token!==searchToken" in script and "token!==selectionToken" in script
+    assert "selected !== doc" in script and "indexPreview(" in script

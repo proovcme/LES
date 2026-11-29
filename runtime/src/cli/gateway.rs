@@ -366,14 +366,12 @@ impl Api {
         } else {
             "search"
         };
-        let mut response = self.request(
-            Method::POST,
-            "/api/chat",
-            Some(json!({
-                "session_id":sid,"question":question,"dataset_ids":datasets,"mode":mode,
-            })),
-            240,
-        )?;
+        let mut request =
+            json!({"session_id":sid,"question":question,"dataset_ids":datasets,"mode":mode});
+        if mode == "search" {
+            request["retrieval_mode"] = json!("indexed");
+        }
+        let mut response = self.request(Method::POST, "/api/chat", Some(request), 240)?;
         response
             .as_object_mut()
             .ok_or(INVALID)?

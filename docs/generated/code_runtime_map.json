@@ -5142,7 +5142,7 @@
     },
     {
       "inbound": [],
-      "lines": 150,
+      "lines": 180,
       "module": "tests.test_forest_visualizer",
       "outbound": [
         "backend/rag_config.py",
@@ -5649,9 +5649,11 @@
     },
     {
       "inbound": [],
-      "lines": 289,
+      "lines": 372,
       "module": "tests.test_light_installer",
-      "outbound": [],
+      "outbound": [
+        "tools/engineering_reader_assets.py"
+      ],
       "path": "tests/test_light_installer.py",
       "status": "TEST_OR_TOOL_ONLY"
     },
@@ -5755,7 +5757,7 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 921,
+      "lines": 941,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
@@ -5896,7 +5898,7 @@
     },
     {
       "inbound": [],
-      "lines": 262,
+      "lines": 284,
       "module": "tests.test_light_native_cli",
       "outbound": [],
       "path": "tests/test_light_native_cli.py",
@@ -6184,7 +6186,7 @@
         "tests/test_light_native_json_documents.py",
         "tests/test_light_native_table_publication.py"
       ],
-      "lines": 362,
+      "lines": 404,
       "module": "tests.test_light_native_index_batch",
       "outbound": [
         "backend/document_catalog.py",
@@ -6527,7 +6529,7 @@
     },
     {
       "inbound": [],
-      "lines": 1178,
+      "lines": 1271,
       "module": "tests.test_light_native_retrieval_modes",
       "outbound": [
         "proxy/services/model_connection_contracts.py",
@@ -7561,9 +7563,10 @@
     },
     {
       "inbound": [
+        "tests/test_light_installer.py",
         "tools/build_light_package.py"
       ],
-      "lines": 86,
+      "lines": 145,
       "module": "tools.engineering_reader_assets",
       "outbound": [
         "tools/__init__.py"
@@ -8092,7 +8095,7 @@
     "registered_api_routes": 0,
     "test_or_tool_only": 371,
     "tracked_python_files": 471,
-    "tracked_python_lines": 95125
+    "tracked_python_lines": 95474
   },
   "warnings": []
 }

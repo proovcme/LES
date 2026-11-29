@@ -30,7 +30,7 @@ export interface Message {
 export interface ContextExclusion { history_id: number; role: 'user' | 'assistant' }
 export interface ContextReportSource extends Source { model_excerpt?: string; excerpt_limited?: boolean }
 export interface ContextReportCall {
-  purpose: 'answer' | 'tool_decision'; delivery: 'confirmed' | 'prepared' | 'legacy'; produced_answer: boolean;
+  purpose: 'answer' | 'tool_decision' | 'native_chat'; delivery: 'confirmed' | 'prepared' | 'legacy'; produced_answer: boolean;
   used: number; budget: number; free: number; generation_reserve: number | null; safety_reserve: number | null;
   provider_prompt_tokens: number | null;
   sections: { kind: string; tokens: number }[];

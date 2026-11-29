@@ -37,8 +37,8 @@ def make_case(root, names=('Первый 東京.txt',)):
 
 class Boundary:
     """Test IO implementation, never used by the product or the skill interpreter."""
-    def __init__(self,request,*,convert=None,publish=None):
-        self.request=request;self.convert=convert;self.publish=publish;self.events=[];self.saved=[]
+    def __init__(self,request,*,convert=None,embed=None,publish=None):
+        self.request=request;self.convert=convert;self.embed=embed;self.publish=publish;self.events=[];self.saved=[]
     def __call__(self,operation,value):
         self.events.append((operation,value.copy() if isinstance(value,dict) else value))
         if operation==0:
@@ -50,6 +50,9 @@ class Boundary:
             Path(value['node_spool']).write_text(json.dumps(node,ensure_ascii=False)+'\n',encoding='utf-8')
             return {'count':1,'route':{'doc_type':'TEXT','content_type':'text','domain':'','complexity':'simple','pipeline':'markdown'}}
         if operation==1:
+            if self.embed:
+                overridden=self.embed(value)
+                if overridden is not None:return overridden
             return [[1.,0.] for _ in value]
         assert operation==2
         if value['action']=='recover_file':return {'status':'idle'}
@@ -123,6 +126,45 @@ def test_native_retry_budget_and_terminal_model_errors_are_persisted(tmp_path,co
     assert (row['error_code'],row['retryable'],row['parse_attempts'])==(code,retryable,1)
     assert result['file_errors'][0]['error_code']==code and result['file_errors'][0]['message']=='private diagnostic'
     assert not any(operation==1 for operation,_ in io.events)
+
+
+@pytest.mark.parametrize('code,maximum,retryable,detail', [
+    ('OLLAMA_EMBEDDING_TEMPORARY', 4, 1, 'Лес повторит обработку файла'),
+    ('OLLAMA_EMBEDDING_TEMPORARY', 1, 0, 'Проверьте, что Ollama запущена'),
+    ('UPSTREAM_HTTP_ERROR', 4, 0, 'UPSTREAM_HTTP_ERROR: 400'),
+])
+def test_ollama_failure_defers_only_the_affected_document(tmp_path, code, maximum, retryable, detail):
+    request = make_case(tmp_path, ('A.txt', 'B.txt'))
+    request['max_attempts'] = maximum
+
+    def embed(texts):
+        if any('Источник 0 ' in text for text in texts):
+            return {'error': {'code': code, 'message': f'{code}: 400'}}
+        return None
+
+    io = Boundary(request, embed=embed)
+    result = native_core.run_index_batch(request, io)
+    failed, ready = rows(request)
+    assert (failed['status'], failed['error_code'], failed['retryable']) == ('ERROR', code, retryable)
+    assert (failed['retry_after'] > time.time()) == bool(retryable)
+    assert detail in failed['last_error']
+    assert result['file_errors'][0]['message'] == failed['last_error']
+    assert (ready['status'], ready['chunk_count']) == ('INDEXED', 1)
+    assert len(io.saved) == 1
+
+
+def test_expired_embedding_capability_leaves_the_batch_pending(tmp_path):
+    request = make_case(tmp_path, ('A.txt', 'B.txt'))
+    io = Boundary(request, embed=lambda _: {'error': {'code': 'CAPABILITY_SNAPSHOT_STALE'}})
+    result = native_core.run_index_batch(request, io)
+    assert result['error'] == 'CAPABILITY_SNAPSHOT_STALE'
+    assert result['file_errors'] == []
+    assert result['remaining_pending'] == 2
+    assert [(row['status'], row['stage'], row['parse_attempts']) for row in rows(request)] == [
+        ('PENDING', '', 1),
+        ('PENDING', '', 0),
+    ]
+    assert not io.saved
 
 
 def test_invalid_frozen_dimension_never_claims_or_changes_dataset(tmp_path):

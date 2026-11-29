@@ -310,7 +310,8 @@ pub(in crate::chat) async fn initial(context: Arc<Context>, turn: &Prepared) -> 
 /// Folder answers use the same hybrid store with bounded expansion from indexed text only.
 pub(in crate::chat) async fn indexed(context: Arc<Context>, turn: &Prepared) -> Result<Value> {
     let scope = SourceContext::from(turn);
-    let named = indexed_workbooks::named(context.clone(), &scope).await?;
+    let workbook_names = indexed_workbooks::names(turn.request["question"].as_str().unwrap_or(""));
+    let named = indexed_workbooks::named(context.clone(), &scope, &workbook_names).await?;
     let ranked = search_view(
         context.clone(),
         &scope,
@@ -318,6 +319,10 @@ pub(in crate::chat) async fn indexed(context: Arc<Context>, turn: &Prepared) -> 
         ReadView::Indexed,
     )
     .await;
+    let ranked = ranked.map(|mut result| {
+        indexed_workbooks::remove_unrequested_books(&mut result, &workbook_names);
+        result
+    });
     let mut result = match (ranked, named) {
         (Ok(mut result), Some(named)) => {
             indexed_workbooks::merge_named(&mut result, named);
@@ -338,7 +343,9 @@ pub(in crate::chat) async fn indexed(context: Arc<Context>, turn: &Prepared) -> 
         }
         (Err(error), _) => return Err(error),
     };
-    indexed_workbooks::append_related(context, &scope, &mut result).await;
+    if result["result"]["selection_policy"]["named_workbooks"] != true {
+        indexed_workbooks::append_related(context, &scope, &mut result).await;
+    }
     Ok(result)
 }
 
@@ -1573,7 +1580,7 @@ pub(super) async fn read(
     {
         return Err("SOURCE_REVISION_CHANGED".into());
     }
-    if super::word::supports(&doc) {
+    if args["view"] != "indexed" && super::word::supports(&doc) {
         return super::word::read(context, doc, args, Value::Null).await;
     }
     let (config, _, _, _) = configuration(context.clone(), false).await?;

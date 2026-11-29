@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Проверить поиск · LES RAG</title>
-  <link rel="stylesheet" href="app-nav.css"><link rel="stylesheet" href="forest.css?v=913">
-  <script type="module" src="search.js?v=805"></script>
+  <title>Поиск по Лесу · LES RAG</title>
+  <link rel="stylesheet" href="app-nav.css"><link rel="stylesheet" href="forest.css?v=963">
+  <script type="module" src="search.js?v=963"></script>
   <script src="navigation.js" defer></script>
 </head>
 <body>
@@ -16,7 +16,7 @@
     <a class="nav-item" href="/classic?tab=chat" id="lab-chat"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H8l-4 4V4Z"/></svg>Чат</a>
     <a class="nav-item" href="/classic?tab=data"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v13H3V7Z"/></svg>Данные</a>
     <a class="nav-item" href="/qdrant-visualizer/index.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-6 8h3l-5 7h7v3h2v-3h7l-5-7h3l-6-8Z"/></svg>Лес знаний</a>
-    <a class="nav-item" href="search.html" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Проверить поиск</a>
+    <a class="nav-item" href="search.html" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Поиск по Лесу</a>
   </div>
   <div class="nav-footer">
     <a class="nav-item" href="/les/classic?tab=state"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h5l3-7 3 14 3-7h4"/></svg>Состояние</a>
@@ -26,20 +26,20 @@
   <div class="workspace">
     <header><button class="mobile-menu quiet" type="button" data-les-menu aria-label="Открыть меню" aria-expanded="false" aria-controls="forest-menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><nav class="return-controls" aria-label="Возврат"><a class="quiet" href="index.html">← К лесу знаний</a></nav></header>
     <main id="les-main" class="search-lab" tabindex="-1">
-      <p class="eyebrow">ЛЕС ЗНАНИЙ</p>
-      <h1>Проверить поиск</h1>
-      <p>Посмотрите, какие фрагменты нашёл бы чат и что Лес дочитал вокруг них.</p>
+      <h1>Поиск по Лесу</h1>
+      <p>Найдите документ и откройте нужный фрагмент.</p>
       <form id="lab-form">
-        <label for="lab-question">Вопрос</label>
-        <input id="lab-question" name="question" type="search" maxlength="4000" required>
+        <label for="lab-question">Что найти</label>
+        <input id="lab-question" name="question" type="search" placeholder="Например, ведомость отделки помещений" maxlength="4000" required>
         <div class="lab-controls">
-          <div><label for="lab-dataset">Набор документов</label><select id="lab-dataset"><option value="">Весь лес</option></select></div>
-          <button id="lab-submit">Найти фрагменты</button>
+          <div><label for="lab-dataset">Где искать</label><select id="lab-dataset"><option value="">Все наборы</option></select></div>
+          <div><label for="lab-mode">Искать по</label><select id="lab-mode"><option value="passages">Содержимому</option><option value="documents">Имени и пути</option></select></div>
+          <button id="lab-submit">Найти</button>
         </div>
-        <details><summary>Параметры этой проверки</summary><label class="lab-check"><input type="checkbox" id="lab-rerank"> Включить реранкинг</label></details>
       </form>
       <p id="lab-status" role="status" aria-live="polite"></p>
       <section id="lab-results" aria-label="Результаты поиска"></section>
+      <button id="lab-more" class="quiet" type="button" hidden>Ещё результаты</button>
     </main>
   </div>
 </body>

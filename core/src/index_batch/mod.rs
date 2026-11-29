@@ -446,9 +446,38 @@ pub fn run(request: &Value, bridge: impl Fn(u8, &Value) -> Result<Value>) -> Res
                         );
                     }
                     Err(failure) => {
+                        if let Some(code) = failure["code"].as_str().filter(|code| {
+                            matches!(
+                                *code,
+                                "CAPABILITY_SNAPSHOT_STALE"
+                                    | "CAPABILITY_SNAPSHOT_MISSING"
+                                    | "CAPABILITY_REQUIRED"
+                                    | "EMBEDDING_MODEL_NOT_ASSIGNED"
+                                    | "EMBEDDING_MODEL_NOT_READY"
+                                    | "MODEL_MEMORY_GUARD"
+                                    | "MODEL_ENDPOINT_UNREACHABLE"
+                                    | "MODEL_SETTINGS_UNAVAILABLE"
+                                    | "INDEX_SETUP_MODEL_CHANGED"
+                            )
+                        }) {
+                            stop = store::stage(&batch.db, dataset, name, &registration, "")
+                                .err()
+                                .unwrap_or(code)
+                                .into();
+                            return 1;
+                        }
                         let (code, retry) = policy::classify(&failure, attempts, max_attempts);
+                        let message = if code == "OLLAMA_EMBEDDING_TEMPORARY" {
+                            if retry > 0. {
+                                "Ollama временно не ответила. Лес повторит обработку файла."
+                            } else {
+                                policy::message(&code)
+                            }
+                        } else {
+                            failure["message"].as_str().unwrap_or(&code)
+                        };
                         if file_errors.len() < 20 {
-                            file_errors.push(json!({"file_name":name,"error_code":code,"retryable":retry>0.,"error_type":failure["error_type"],"message":failure["message"]}));
+                            file_errors.push(json!({"file_name":name,"error_code":code,"retryable":retry>0.,"error_type":failure["error_type"],"message":message}));
                         }
                         if code != "UNSUPPORTED_INDEXING_SOURCE" {
                             errors += 1
@@ -459,7 +488,7 @@ pub fn run(request: &Value, bridge: impl Fn(u8, &Value) -> Result<Value>) -> Res
                             name,
                             &registration,
                             &code,
-                            failure["message"].as_str().unwrap_or(&code),
+                            message,
                             retry,
                         ) {
                             stop = code.into();

@@ -28,6 +28,7 @@ pub(super) fn classify(error: &Value, attempts: u64, max_attempts: u64) -> (Stri
             | "INDEX_UPDATE_BUSY"
             | "SOURCE_CHANGED_DURING_INDEXING"
             | "EMBEDDING_COUNT_MISMATCH"
+            | "OLLAMA_EMBEDDING_TEMPORARY"
             | "INDEX_SPOOL_WRITE_FAILED"
             | "RVT_SNAPSHOT_STORAGE_FAILED"
     );

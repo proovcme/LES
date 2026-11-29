@@ -32,6 +32,22 @@ fn intended(state: &Path, launch_id: &str) -> bool {
         .is_some_and(|record| record["launch_id"] == launch_id && record["reason"] == "normal_exit")
 }
 
+fn previous_owner_evidence(state: &Path, previous: &Value) -> Option<Value> {
+    if previous["phase"] != "running" {
+        return None;
+    }
+    Some(json!({
+        "reason": "previous_exit_unrecorded",
+        "previous_pid": previous["pid"].as_u64(),
+        "previous_desktop_pid": previous["desktop_pid"].as_u64(),
+        "previous_launch_id": previous["launch_id"].as_str(),
+        "last_status_at": previous["updated_at"].as_f64(),
+        "last_seen_alive_at": previous["last_seen_alive_at"].as_f64(),
+        "owner_in_windows_job": previous["owner_in_windows_job"].as_bool(),
+        "exit_requested": previous["launch_id"].as_str().map(|id| intended(state, id)),
+    }))
+}
+
 pub fn child_handshake(args: &[String]) -> Result<String, String> {
     let positions: Vec<usize> = args
         .iter()
@@ -66,7 +82,7 @@ mod windows {
     use std::{
         ffi::c_void,
         os::windows::{io::AsRawHandle, process::CommandExt},
-        process::Child,
+        process::{Child, ExitStatus},
     };
     type Handle = *mut c_void;
     #[repr(C)]
@@ -97,6 +113,9 @@ mod windows {
         fn CreateJobObjectW(attributes: Handle, name: *const u16) -> Handle;
         fn SetInformationJobObject(job: Handle, class: i32, info: Handle, length: u32) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
         fn CloseHandle(handle: Handle) -> i32;
         fn CreateMutexW(attributes: Handle, owner: i32, name: *const u16) -> Handle;
         fn ReleaseMutex(handle: Handle) -> i32;
@@ -168,6 +187,25 @@ mod windows {
     pub fn hidden(command: &mut Command) {
         command.creation_flags(0x08000000);
     }
+
+    pub fn owner_in_job() -> Option<bool> {
+        let mut member = 0;
+        let result =
+            unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut member) };
+        (result != 0).then_some(member != 0)
+    }
+
+    pub fn wait(child: &mut Child, mut heartbeat: impl FnMut()) -> std::io::Result<ExitStatus> {
+        const WAIT_TIMEOUT: u32 = 258;
+        const HEARTBEAT_MS: u32 = 15_000;
+        loop {
+            match unsafe { WaitForSingleObject(child.as_raw_handle() as Handle, HEARTBEAT_MS) } {
+                0 => return child.wait(),
+                WAIT_TIMEOUT => heartbeat(),
+                _ => return Err(std::io::Error::last_os_error()),
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -175,20 +213,15 @@ pub fn run(executable: &Path, state: &Path, args: &[String]) -> Result<(), Strin
     let Some(_owner) = windows::acquire(state)? else {
         return Ok(());
     };
-    if let Some(previous) = fs::read(state.join("supervisor-status.json"))
+    if let Some(evidence) = fs::read(state.join("supervisor-status.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|previous| previous_owner_evidence(state, &previous))
     {
-        if previous["phase"] == "running" {
-            lifecycle::event(
-                state,
-                "supervisor",
-                "previous_owner_missing",
-                json!({"previous_pid":previous["pid"],"reason":"previous_exit_unrecorded"}),
-            );
-        }
+        lifecycle::event(state, "supervisor", "previous_owner_missing", evidence);
     }
     let mut recovery = Recovery::default();
+    let owner_in_windows_job = windows::owner_in_job();
     loop {
         let launch_id = format!(
             "{}-{}",
@@ -221,11 +254,18 @@ pub fn run(executable: &Path, state: &Path, args: &[String]) -> Result<(), Strin
             "desktop_started",
             json!({"desktop_pid":child.id(),"launch_id":launch_id}),
         );
-        lifecycle::status(
-            state,
-            "supervisor-status.json",
-            json!({"phase":"running","pid":std::process::id(),"desktop_pid":child.id(),"launch_id":launch_id,"control":crate::desktop_control::PROTOCOL,"updated_at":lifecycle::stamp()}),
-        );
+        let desktop_pid = child.id();
+        let heartbeat = || {
+            let now = lifecycle::stamp();
+            lifecycle::status(
+                state,
+                "supervisor-status.json",
+                json!({"phase":"running","pid":std::process::id(),"desktop_pid":desktop_pid,
+                    "launch_id":launch_id,"control":crate::desktop_control::PROTOCOL,
+                    "updated_at":now,"last_seen_alive_at":now,"owner_in_windows_job":owner_in_windows_job}),
+            );
+        };
+        heartbeat();
         if child
             .stdin
             .take()
@@ -237,8 +277,7 @@ pub fn run(executable: &Path, state: &Path, args: &[String]) -> Result<(), Strin
             let _ = child.wait();
             return Err("Окно не подтвердило запуск".into());
         }
-        let result = child
-            .wait()
+        let result = windows::wait(&mut child, heartbeat)
             .map_err(|_| "Не удалось прочитать причину остановки окна")?;
         let normal = intended(state, &launch_id);
         lifecycle::event(
@@ -315,6 +354,29 @@ mod tests {
         exit_intent(&state, "old");
         assert!(intended(&state, "old"));
         assert!(!intended(&state, "new"));
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn missing_owner_retains_last_alive_checkpoint_without_guessing_the_cause() {
+        let state = std::env::temp_dir().join(format!("les-owner-evidence-{}", std::process::id()));
+        fs::create_dir_all(&state).unwrap();
+        exit_intent(&state, "older");
+        let previous = json!({"phase":"running","pid":7,"desktop_pid":9,"launch_id":"current",
+            "updated_at":20.5,"last_seen_alive_at":20.5,"owner_in_windows_job":true});
+        let evidence = previous_owner_evidence(&state, &previous).unwrap();
+        assert_eq!(evidence["previous_pid"], 7);
+        assert_eq!(evidence["previous_desktop_pid"], 9);
+        assert_eq!(evidence["previous_launch_id"], "current");
+        assert_eq!(evidence["last_seen_alive_at"], 20.5);
+        assert_eq!(evidence["exit_requested"], false);
+        assert_eq!(evidence["owner_in_windows_job"], true);
+        assert_eq!(evidence["reason"], "previous_exit_unrecorded");
+        let older_build =
+            previous_owner_evidence(&state, &json!({"phase":"running","updated_at":4})).unwrap();
+        assert!(older_build["last_seen_alive_at"].is_null());
+        assert_eq!(older_build["last_status_at"], 4.0);
+        assert!(previous_owner_evidence(&state, &json!({"phase":"stopped"})).is_none());
         fs::remove_dir_all(state).unwrap();
     }
 }

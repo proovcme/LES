@@ -272,7 +272,7 @@ pub(crate) async fn run_scoped(
         return Ok(reply);
     }
     if name == "read_source" {
-        if args["view"].as_str().is_some_and(|s| s != "text") {
+        if matches!(args["view"].as_str(), Some("parts" | "part")) {
             return parts::read(context, turn, args).await;
         }
         return retrieval::read(context, turn, args).await;

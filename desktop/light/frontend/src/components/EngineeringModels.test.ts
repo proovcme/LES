@@ -12,6 +12,11 @@ beforeEach(() => {
 });
 afterEach(async () => { if (component) await unmount(component); document.body.replaceChildren(); vi.unstubAllGlobals(); });
 const settle = async () => { for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, 0)); flushSync(); } };
+async function expand(label: string) {
+  const summary = Array.from(document.querySelectorAll('summary')).find(item => item.textContent === label);
+  (summary?.parentElement as HTMLDetailsElement).open = true;
+  await settle();
+}
 const target: ModelLocator = { provider: 'uvyazka', project_id: 'example', dataset_id: 'snapshot', object_id: 'elements:42', native_id: '42',
   source_sha256: 'a'.repeat(64), source_name: 'Example.rvt', section: 'elements', coverage: { status: 'partial' }, approval_status: 'unreviewed' };
 
@@ -42,9 +47,8 @@ it('connects on first open and offers installation when Windows has no Uvyazka',
   }));
   component = mount(EngineeringModels, { target: document.body, props: { close: vi.fn(), refresh: vi.fn() } }); await settle();
   expect(document.body.textContent).toContain('Настольная Увязка не найдена.');
-  expect(document.body.textContent).toContain('Повторить подключение');
-  const install = Array.from(document.querySelectorAll('a')).find(a => a.textContent?.includes('Установить с GitHub'))!;
-  expect(install.href).toBe('https://github.com/proovcme/uvyazka/releases'); expect(install.target).toBe('_blank');
+  const install = Array.from(document.querySelectorAll('a')).find(a => a.textContent?.includes('Скачать установщик'))!;
+  expect(install.href).toBe('https://github.com/proovcme/uvyazka/releases/tag/v0.4.0-alpha.5'); expect(install.target).toBe('_blank');
   expect(calls).toEqual(['connection', 'sync_projects']); expect(document.querySelector('button[disabled]')).toBeNull();
 });
 
@@ -61,8 +65,10 @@ it('restores the saved connection and loads the current project without a select
     return new Response(JSON.stringify(value));
   }));
   component = mount(EngineeringModels, { target: document.body, props: { close: vi.fn(), refresh } }); await settle();
-  expect(actions).toEqual(['connection', 'refresh_projects', 'sources']);
+  expect(actions).toEqual(['connection', 'refresh_projects']);
+  expect(document.body.textContent).toContain('Просмотрщик Увязки');
   expect(document.querySelector('select')).toBeNull();
+  await expand('Проекты Увязки и импорт в Лес');
   (Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Ранее прочитанное')!).click(); await settle();
   (Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Добавить снимок'))!).click(); await settle();
   expect(actions).toEqual(['connection', 'refresh_projects', 'sources', 'datasets', 'import']); expect(refresh).toHaveBeenCalledOnce();
@@ -97,6 +103,7 @@ it('previews without import and reuses the same registered read after timeout', 
       : new Response(JSON.stringify({ notice: 'Снимок поставлен в очередь.' }));
   }));
   component = mount(EngineeringModels, { target: document.body, props: { close: vi.fn(), refresh } }); await settle();
+  await expand('Проекты Увязки и импорт в Лес');
   expect(reads).toHaveLength(0);
   Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Просмотр файла')!.click(); await settle();
   expect(reads).toHaveLength(0); expect(refresh).not.toHaveBeenCalled();
@@ -107,4 +114,52 @@ it('previews without import and reuses the same registered read after timeout', 
   expect(reads[0]).toEqual(reads[1]); expect(reads[0]).toMatchObject({ doc_id: 'doc-1', expected_source_sha256: 'a'.repeat(64) });
   expect(reads[0].request_id).toBeTruthy(); expect(reads[0]).not.toHaveProperty('path');
   expect(previews[0].request_id).toEqual(reads[0].request_id);
+});
+
+it('installs only on the Windows button and reconnects after the installer reports completion', async () => {
+  const address = 'http://127.0.0.1:17881/';
+  let installed = false;
+  const invoke = vi.fn(async () => { installed = true; });
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    if (body.action === 'connection') return new Response(JSON.stringify({ url: null }));
+    expect(body).toMatchObject({ action: 'sync_projects', url: address });
+    return installed ? new Response(JSON.stringify({ url: address, projects: [] }))
+      : new Response(JSON.stringify({ code: 'ENGINEERING_DESKTOP_NOT_INSTALLED', detail: 'Увязка не найдена.' }), { status: 422 });
+  }));
+  component = mount(EngineeringModels, { target: document.body, props: { close: vi.fn(), refresh: vi.fn() } });
+  await settle();
+  expect(invoke).not.toHaveBeenCalled();
+  Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Установить с GitHub')!.click();
+  await settle();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('install_uvyazka');
+  expect(Array.from(document.querySelectorAll('a')).find(a => a.textContent?.includes('Выбрать файл в Увязке'))?.href).toBe(address + 'simulation/');
+});
+
+it('selects an engineering file from a LES dataset for verified viewer handoff', async () => {
+  const address = 'http://127.0.0.1:17881/';
+  const sent: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (route: string, init: RequestInit) => {
+    if (route === '/api/light/forest') return new Response(JSON.stringify({ nodes: [
+      { id: 'ds:les', kind: 'dataset', label: 'Рабочая документация' },
+      { id: 'les:one', kind: 'document', dataset_id: 'les', document_id: 'dwg-id', label: 'Папка/План.dwg' },
+      { id: 'les:two', kind: 'document', dataset_id: 'les', document_id: 'pdf-id', label: 'План.pdf' },
+    ] }));
+    const body = JSON.parse(init.body as string);
+    if (body.action === 'connection') return new Response(JSON.stringify({ url: null }));
+    if (body.action === 'sync_projects') return new Response(JSON.stringify({ url: address, projects: [] }));
+    sent.push(body);
+    return new Response(JSON.stringify({ url: address + 'simulation/?les_object=%40dataset' }));
+  }));
+  component = mount(EngineeringModels, { target: document.body, props: { close: vi.fn(), refresh: vi.fn() } });
+  await settle();
+  await expand('Выбрать из наборов Леса');
+  expect(document.body.textContent).toContain('План.dwg');
+  expect(document.body.textContent).not.toContain('План.pdf');
+  Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Подготовить просмотр')!.click();
+  await settle();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ action: 'preview_library', doc_id: 'dwg-id', dataset_id: 'les' });
+  expect(Array.from(document.querySelectorAll('a')).some(a => a.href.endsWith('les_object=%40dataset'))).toBe(true);
 });

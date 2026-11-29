@@ -27,6 +27,8 @@ mod lifecycle;
 mod supervisor;
 mod update;
 #[cfg(windows)]
+mod uvyazka_install;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 struct Runtime {
@@ -225,6 +227,22 @@ async fn pick_folder(
         let _ = initial;
         Err("Укажите путь к папке.".into())
     }
+}
+
+#[tauri::command]
+async fn install_uvyazka(
+    window: tauri::WebviewWindow,
+    runtime: tauri::State<'_, Runtime>,
+) -> Result<(), String> {
+    validate_editor(&window, &runtime)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(uvyazka_install::install)
+            .await
+            .map_err(|_| "Не удалось завершить установку Увязки.".to_owned())?
+    }
+    #[cfg(not(windows))]
+    Err("Загрузите Увязку для вашей системы с GitHub.".into())
 }
 
 #[tauri::command]
@@ -447,7 +465,7 @@ fn main() {
         .manage(Runtime { directory, state, child: Mutex::new(None), close: Mutex::new(close_guard::CloseGuard::default()),
                           stopping: AtomicBool::new(false), launch_id, update_operation: AtomicBool::new(false),
                           pending_update: Mutex::new(None) })
-        .invoke_handler(tauri::generate_handler![startup_status, retry_start, open_browser, editor_ready, editor_close_result, pick_folder, update::update_check, update::update_install])
+        .invoke_handler(tauri::generate_handler![startup_status, retry_start, open_browser, editor_ready, editor_close_result, pick_folder, install_uvyazka, update::update_check, update::update_install])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();

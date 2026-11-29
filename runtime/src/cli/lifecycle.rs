@@ -198,7 +198,11 @@ pub fn stop() -> Result<Value> {
 pub fn logs() -> Result<Value> {
     let directory = state_root()?.join("logs");
     let mut logs = Vec::new();
-    for name in ["desktop-lifecycle.jsonl", "native-runtime-lifecycle.jsonl"] {
+    for name in [
+        "desktop-lifecycle.jsonl",
+        "native-runtime-lifecycle.jsonl",
+        "supervisor-lifecycle.jsonl",
+    ] {
         let path = directory.join(name);
         let Ok(mut file) = File::open(&path) else {
             continue;

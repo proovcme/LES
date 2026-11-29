@@ -1,153 +1,135 @@
-const native = document.body.dataset.nativeForest === 'true';
-const api = native ? '/api' : '/lite-api';
-const byId = (id) => document.getElementById(id);
+import { element, indexPreview, originalLink, passageCard, request, sourceTool } from './index-preview.js';
+
+const byId = id => document.getElementById(id);
 const form = byId('lab-form');
+const input = byId('lab-question');
 const dataset = byId('lab-dataset');
-const results = byId('lab-results');
+const mode = byId('lab-mode');
 const status = byId('lab-status');
-if (native) byId('lab-chat').href = '/app/';
+const results = byId('lab-results');
+const more = byId('lab-more');
+const submit = byId('lab-submit');
+const nameById = new Map();
+const groups = new Map();
+let current;
+let active;
 
-function element(tag, text, className) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  if (className) node.className = className;
-  return node;
+function basename(name) {
+  return String(name || 'Документ').split(/[\\/]/).at(-1);
 }
 
-async function request(path, options) {
-  const response = await fetch(api + path, { signal: AbortSignal.timeout(60000), ...options });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error(typeof error.detail === 'string' ? error.detail : 'Сервис поиска недоступен. Проверьте состояние Леса.');
+function appendFile(file) {
+  const key = JSON.stringify([file.dataset_id, file.id]);
+  if (groups.has(key)) return groups.get(key);
+  const card = element('article', undefined, 'lab-hit');
+  card.append(element('h2', basename(file.file_name)));
+  const datasetName = nameById.get(file.dataset_id);
+  if (datasetName) card.append(element('p', datasetName, 'lab-dataset'));
+  const path = String(file.file_name || '');
+  if (path !== basename(path)) card.append(element('p', path, 'lab-location'));
+  if (file.status && file.status !== 'INDEXED') {
+    card.append(element('p', file.status === 'ERROR' ? 'Файл найден. Индексация завершилась ошибкой.' : 'Файл найден. Индексация ещё не завершена.', 'lab-location'));
   }
-  return response.json();
-}
-
-function appendHit(list, hit) {
-  const meta = hit.metadata ?? {};
-  const location = [
-    meta.section_heading,
-    meta.sheet || meta.sheet_name,
-    meta.row || meta.row_number ? `строка ${meta.row || meta.row_number}` : '',
-    meta.page || meta.source_page ? `стр. ${meta.page || meta.source_page}` : '',
-  ].filter(Boolean).join(' · ');
-  const row = element('li', '', 'lab-hit');
-  const title = element('h3', hit.doc_name || 'Документ');
-  const detail = element('details', '');
-  detail.append(element('summary', 'Почему найден и что дочитано'));
-  const channels = hit.retrieval_sources;
-  const channelNames = { lexical: 'По словам', sparse: 'По словам', vector: 'По смыслу', dense: 'По смыслу' };
-  const ranking = [
-    Array.isArray(channels) ? [...new Set(channels.map((channel) => channelNames[channel] || channel))].join(', ') : '',
-    hit.rrf_rank ? `RRF · место ${hit.rrf_rank}` : '',
-    hit.rrf_score != null ? `оценка RRF ${hit.rrf_score}` : '',
-  ].filter(Boolean);
-  detail.append(element('p', ranking.join(' · ') || 'Ранги отдельных каналов недоступны.'));
-  detail.append(element('blockquote', hit.context?.content || 'Дополнительный контекст недоступен.'));
-  if (hit.context?.metadata?.context_omitted_fragments) {
-    detail.append(element('p', 'Часть фрагментов раздела не вошла в окно просмотра.'));
-  }
-  row.append(title, element('p', location, 'lab-location'), element('blockquote', hit.content || 'Фрагмент без текста.'));
-  if (hit.doc_id && hit.doc_name && meta.dataset_id) {
-    const link = element('a', meta.source_sha256 ? 'Открыть оригинал этой цитаты ↗' : 'Открыть текущий оригинал ↗');
-    const query = new URLSearchParams({ dataset_id: meta.dataset_id, doc_name: hit.doc_name });
-    if (meta.source_sha256) query.set('source_sha256', meta.source_sha256);
-    const page = Number(meta.page || meta.source_page);
-    const sheet = meta.sheet || meta.sheet_name;
-    const sheetRow = meta.row || meta.row_number;
-    const table = /\.xls[xm]$/i.test(hit.doc_name) && sheet && sheetRow;
-    if (table) {
-      query.set('sheet', sheet);
-      query.set('locator', `${sheet}!R${sheetRow}`);
+  const snippets = element('ul', undefined, 'knowledge-passages');
+  card.append(snippets);
+  const extra = element('details', undefined, 'index-preview');
+  const extraLabel = element('summary');
+  const extraSnippets = element('ul', undefined, 'knowledge-passages');
+  extra.append(extraLabel, extraSnippets);
+  extra.hidden = true;
+  card.append(extra);
+  if (file.id) {
+    if (current?.view === 'documents') {
+      const original = originalLink({ doc_id: file.id, dataset_id: file.dataset_id, doc_name: file.file_name }, 'Открыть оригинал');
+      if (original) card.append(original);
     }
-    link.href = `${api}/documents/by-id/${encodeURIComponent(hit.doc_id)}/${table ? 'viewer' : 'raw'}?${query}`;
-    if (/\.pdf$/i.test(hit.doc_name) && Number.isInteger(page) && page > 0) link.href += `#page=${page}`;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    row.append(link);
+    card.append(indexPreview({ docId: file.id, datasetId: file.dataset_id, sha: file.source_sha256, count: file.chunk_count }));
   }
-  row.append(detail);
-  const number = String(meta.section_heading || meta.parent_heading || '')
-    .match(/^\s*#*\s*(?:пункт\s+)?(\d{1,5}(?:\.\d{1,5}){1,5})(?:\.?(?:\s|$))/iu)?.[1];
-  if (number && hit.doc_id && meta.dataset_id) {
-    const button = element('button', `Читать пункт ${number}`, 'quiet');
-    const output = element('div', '');
-    output.setAttribute('aria-live', 'polite');
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      output.textContent = 'Читаем пункт…';
-      try {
-        const args = new URLSearchParams({ number, dataset_id: meta.dataset_id });
-        const data = await request(`/documents/by-id/${encodeURIComponent(hit.doc_id)}/clause?${args}`);
-        output.textContent = data.status === 'found' ? 'Фрагменты пункта в индексе'
-          : data.status === 'ambiguous' ? 'В файле несколько совпадающих заголовков. Проверьте оригинал.'
-          : 'Пункт с таким заголовком отсутствует в индексе.';
-        for (const source of data.sources || []) {
-          const page = source.page || source.source_page || '';
-          if (page) output.append(element('p', `Страница ${page}`, 'lab-location'));
-          output.append(element('blockquote', source.snippet || ''));
-        }
-      } catch (error) {
-        output.textContent = error.message;
-      } finally {
-        button.disabled = false;
-      }
-    });
-    row.append(button, output);
-  }
-  list.append(row);
+  results.append(card);
+  const group = { snippets, extra, extraLabel, extraSnippets, count: 0 };
+  groups.set(key, group);
+  return group;
 }
 
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const query = byId('lab-question').value.trim();
-  if (!query) { status.textContent = 'Введите вопрос для поиска.'; return; }
-  const submit = byId('lab-submit');
+async function runSearch(next = false) {
+  if (!next) {
+    const q = input.value.trim();
+    if (!q) { status.textContent = 'Введите слово, обозначение или описание.'; return; }
+    current = { q, datasetId: dataset.value, view: mode.value, offset: 0, revision: undefined, passages: 0 };
+    groups.clear();
+    results.replaceChildren();
+    const params = new URLSearchParams({ q, view: mode.value });
+    if (dataset.value) params.set('dataset', dataset.value);
+    history.replaceState(null, '', '?' + params);
+  }
+  const search = current;
+  if (!search) return;
+  active?.abort();
+  const controller = new AbortController();
+  active = controller;
+  more.hidden = true;
   submit.disabled = true;
-  results.replaceChildren();
   results.setAttribute('aria-busy', 'true');
-  status.textContent = 'Ищем и дочитываем фрагменты…';
+  status.textContent = 'Ищем…';
   try {
-    const started = performance.now();
-    const data = await request('/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query, dataset_ids: dataset.value ? [dataset.value] : undefined,
-        top_k: 10, include_trace: true, include_context: true,
-        reranker_enabled: byId('lab-rerank').checked,
-      }),
-    });
-    const trace = data.retrieval_trace ?? {};
-    const hits = data.chunks ?? [];
-    if (!hits.length) {
-      status.textContent = trace.error_code
-        ? 'Поиск не завершился. Проверьте доступность индекса и поисковой модели.'
-        : 'Подходящие фрагменты не найдены.';
-      return;
+    const { result } = await sourceTool('search_sources', {
+      q: search.q, view: search.view, limit: 12, max_chars: 9600,
+      ...(search.datasetId ? { dataset_id: search.datasetId } : {}),
+      ...(search.offset ? { offset: search.offset } : {}),
+      ...(search.revision ? { index_revision: search.revision } : {}),
+    }, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]) });
+    if (controller.signal.aborted) return;
+    if (search.view === 'documents') {
+      for (const file of result.documents || []) appendFile(file);
+      status.textContent = result.total ? 'Найдено файлов: ' + result.total : 'Файлы с таким названием не найдены.';
+    } else {
+      for (const passage of result.passages || []) {
+        const source = passage.source || {};
+        const group = appendFile({ id: source.doc_id, dataset_id: source.dataset_id, file_name: source.doc_name, source_sha256: source.source_sha256 });
+        const card = passageCard(passage, search.q);
+        if (group.count++ === 0) {
+          group.snippets.append(card);
+        } else {
+          group.extraSnippets.append(card);
+          group.extraLabel.textContent = 'Другие совпадения · ' + (group.count - 1);
+          group.extra.hidden = false;
+        }
+        search.passages++;
+      }
+      status.textContent = search.passages
+        ? 'Документов: ' + groups.size + ' · фрагментов: ' + search.passages
+        : 'Совпадений в индексе не найдено.';
     }
-    status.textContent = `Найдено фрагментов: ${hits.length} · ${Math.round(performance.now() - started)} мс`;
-    const summary = element('p', [
-      trace.vector_count ? `По смыслу: ${trace.vector_count}` : '',
-      trace.lexical_count ? `По словам: ${trace.lexical_count}` : '',
-      trace.fusion === 'rrf' ? 'Объединение RRF' : '',
-    ].filter(Boolean).join(' · '), 'lab-location');
-    const list = element('ol', '', 'lab-hits');
-    hits.forEach((hit) => appendHit(list, hit));
-    results.append(summary, list);
-  } catch (error) {
-    status.textContent = error.name === 'TimeoutError' ? 'Поиск занял больше минуты. Попробуйте выбрать одну рощу.' : error.message;
+    search.offset = result.next_offset;
+    search.revision = result.index_revision;
+    more.hidden = search.offset == null;
+  } catch (failure) {
+    if (controller.signal.aborted) return;
+    const changed = failure.code === 'INDEX_CHANGED_DURING_SEARCH';
+    status.textContent = changed ? 'Индекс обновился. Запустите поиск ещё раз.' : failure.message;
   } finally {
-    submit.disabled = false;
-    results.setAttribute('aria-busy', 'false');
+    if (active === controller) {
+      submit.disabled = false;
+      results.removeAttribute('aria-busy');
+    }
   }
-});
+}
 
+form.addEventListener('submit', event => { event.preventDefault(); void runSearch(); });
+more.addEventListener('click', () => void runSearch(true));
+
+const params = new URLSearchParams(location.search);
+input.value = params.get('q') || '';
+mode.value = params.get('view') === 'documents' ? 'documents' : 'passages';
 try {
-  const data = await request('/rag/datasets');
-  for (const item of (Array.isArray(data) ? data : data.datasets ?? [])) {
+  const data = await request('/api/light/library');
+  for (const item of data.datasets || []) {
+    nameById.set(item.id, item.name || item.id);
     dataset.add(new Option(item.name || item.id, item.id));
   }
-} catch {
-  status.textContent = 'Список наборов недоступен. Откройте страницу из запущенного Леса.';
+  const selected = params.get('dataset');
+  if (nameById.has(selected)) dataset.value = selected;
+  if (input.value.trim()) void runSearch();
+} catch (failure) {
+  status.textContent = failure.message;
 }

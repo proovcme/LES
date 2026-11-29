@@ -261,6 +261,47 @@ fn verified(capability: &str, data: &[u8]) -> bool {
     }
 }
 
+pub(crate) async fn refresh_local_embeddings(
+    context: Arc<Context>,
+    expected_revision: Option<&str>,
+) -> Result<bool, &'static str> {
+    let database = context.database.clone();
+    let revision = tokio::task::spawn_blocking(move || {
+        let result = crate::library::catalog(
+            &database,
+            "model_execution_snapshot",
+            json!({"role":"embeddings"}),
+        );
+        if result["status"] != "completed" {
+            return Err("MODEL_REGISTRY_UNAVAILABLE");
+        }
+        if result["value"].is_null() {
+            return Err("EMBEDDING_MODEL_NOT_ASSIGNED");
+        }
+        Ok(result["value"]["revision"].clone())
+    })
+    .await
+    .map_err(|_| "MODEL_REGISTRY_UNAVAILABLE")??;
+    if expected_revision.is_some_and(|expected| revision["revision_id"] != expected) {
+        return Err("INDEX_SETUP_MODEL_CHANGED");
+    }
+    if revision["locality"] != "loopback" {
+        return Ok(false);
+    }
+    let connection = revision["connection_id"]
+        .as_str()
+        .ok_or("MODEL_REGISTRY_UNAVAILABLE")?;
+    run(
+        context,
+        connection,
+        "intake:local-embeddings",
+        &json!({"revision_id":revision["revision_id"],"capabilities":["embeddings"]}),
+        Mode::LocalEmbeddings,
+    )
+    .await?;
+    Ok(true)
+}
+
 pub(crate) async fn run(
     context: Arc<Context>,
     id: &str,

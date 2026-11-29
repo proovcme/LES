@@ -329,6 +329,11 @@ async fn perform(context: Arc<Context>, body: Value) -> Result<Value> {
         return sync_projects(&context, &companion, false).await;
     }
     let companion = Companion::new(body["url"].as_str().ok_or("ENGINEERING_ENDPOINT_INVALID")?)?;
+    let body = if body["action"] == "preview_library" {
+        companion.library_preview(&context, &body).await?
+    } else {
+        body
+    };
     match body["action"].as_str() {
         Some("projects") => companion.projects().await,
         Some("sync_projects") => sync_projects(&context, &companion, true).await,
@@ -531,6 +536,8 @@ fn message(code: &str) -> &'static str {
         "ENGINEERING_PERMISSION_DENIED"=>"Увязка отклонила чтение. Проверьте её локальную панель и совместимость подключения; исходники не изменены.",
         "ENGINEERING_READ_FAILED"=>"Увязка не смогла прочитать выбранный файл. Проверьте оригинал и установленный читатель; данные не поставлены в индекс.",
         "ENGINEERING_READ_TIMEOUT"=>"Увязка не успела ответить. Чтение может продолжаться в ней; повторите действие. Неполные данные в индекс не отправлены.",
+        "ENGINEERING_LIBRARY_NOT_REGISTERED"=>"Увязка не нашла эту редакцию среди своих проектов. Файл можно открыть вручную в её просмотрщике.",
+        "ENGINEERING_LIBRARY_AMBIGUOUS"=>"В Увязке несколько файлов с таким именем. Для точного открытия выберите файл вручную в просмотрщике.",
         "ENGINEERING_VIEWER_UPDATE_REQUIRED"=>"Для этой ссылки нужна совместимая версия вьювера Увязки. Обновите Увязку.",
         "ENGINEERING_SOURCE_CHANGED"=>"Редакция исходного файла изменилась или недоступна. Обновите снимок в Увязке; старые данные не опубликованы заново.",
         "ENGINEERING_SNAPSHOT_LIMIT"|"ENGINEERING_OBJECT_LIMIT"|"ENGINEERING_RESPONSE_LIMIT"=>"Снимок превышает предел этого подключения. Ничего не обрезано и не поставлено в индекс.",

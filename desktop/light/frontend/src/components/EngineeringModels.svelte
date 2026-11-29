@@ -3,6 +3,7 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   import { ApiError, errorMessage } from '../lib/api';
+  import EngineeringLibrary from './EngineeringLibrary.svelte';
   import UvyazkaInstall from './UvyazkaInstall.svelte';
   import { companionAddress, engineering, rememberCompanion, syncCompanion, type CompanionProject } from '../lib/engineering';
   let { close, refresh, currentProject, useProject }: {
@@ -11,8 +12,13 @@
   type Snapshot = { dataset_id: string; source: { relative_path?: string; format?: string }; object_count: number;
     coverage: { status: string }; freshness: { status: string } };
   type RegisteredFile = { doc_id: string; relative_path: string; format: string; sha256?: string; available: boolean; missing: boolean };
+  type Desktop = Window & { __TAURI__?: { core: { invoke: (name: string) => Promise<void> } } };
+  const desktop = (window as Desktop).__TAURI__?.core;
+  const defaultAddress = 'http://127.0.0.1:17881/';
   let url = $state(companionAddress()); let connected = $state('');
+  let showLibrary = $state(false); let showProjects = $state(false); let checkAfterDownload = $state(false);
   let projects = $state<CompanionProject[]>([]); let project = $state('');
+  const viewer = $derived(connected ? connected + 'simulation/' + (project ? '?project=' + encodeURIComponent(project) : '') : '');
   const localProject = $derived(projects.find(item => item.id === project)?.local_id);
   let snapshots = $state<Snapshot[]>([]); let next = $state<number | null>(null);
   let files = $state<RegisteredFile[]>([]); let filesNext = $state<number | null>(null); let query = $state('');
@@ -33,8 +39,8 @@
     project = available.find(item => item.id === project)?.id
       ?? available.find(item => item.local_id === currentProject)?.id
       ?? available.find(item => item.id === result.default_project)?.id ?? available[0]?.id ?? '';
-    await selectProject();
-    if (!notice) notice = projects.length ? 'Проекты Увязки обновлены в Лесе.' : 'В Увязке пока нет проектов.';
+    if (showProjects) await selectProject();
+    checkAfterDownload = false;
   }
   onMount(() => {
     void run('Подключаю Увязку…', async () => {
@@ -47,6 +53,16 @@
       }
     });
   });
+  async function install() {
+    if (!desktop) return;
+    await desktop.invoke('install_uvyazka');
+    await connect(defaultAddress);
+  }
+  function reconnectAfterDownload() {
+    if (checkAfterDownload && !connected) {
+      void run('Проверяем подключение…', () => connect(defaultAddress));
+    }
+  }
   async function load(more = false) {
     if (!more) { snapshots = []; next = null; }
     const result = await engineering<{ items: Snapshot[]; next_offset: number | null }>(connected, 'datasets', { project_id: project, offset: more ? next : 0 });
@@ -87,14 +103,44 @@
     preview = { id, url: result.url };
   }
 </script>
+<svelte:window onfocus={reconnectAfterDownload} />
 <Modal title="Чертежи и модели" {close} wide>
-  <p class="muted">Увязка читает инженерные файлы. Лес ищет по сохранённым свойствам и открывает найденный объект с привязкой к редакции.</p>
-  <form onsubmit={(event) => { event.preventDefault(); void run('Обновляю проекты Увязки…', () => connect(url)); }}>
-    <label for="uvyazka-address">Локальный адрес Увязки</label>
-    <input id="uvyazka-address" type="url" bind:value={url} oninput={clearConnection} required disabled={!!busy} />
-    <div class="modal-footer"><button disabled={!!busy || !url.trim()}><Icon name="external" />{failure ? 'Повторить подключение' : connected ? 'Обновить проекты' : 'Подключить Увязку'}</button></div>
-  </form>
   {#if connected}
+    <div class="engineering-entry">
+      <div><h3>Просмотрщик Увязки</h3><p class="muted">Откройте файл из набора Леса или выберите его на компьютере.</p></div>
+      <a class="button quiet" href={viewer} target="_blank" rel="noopener noreferrer">Выбрать файл в Увязке <Icon name="external" /></a>
+    </div>
+    <details class="engineering-option" bind:open={showLibrary}>
+      <summary>Выбрать из наборов Леса</summary>
+      {#if showLibrary}<EngineeringLibrary url={connected} {project} {viewer} />{/if}
+    </details>
+  {:else if reason === 'ENGINEERING_DESKTOP_NOT_INSTALLED'}
+    <div class="engineering-entry">
+      <div><h3>Установите Увязку</h3><p class="muted">Лес подключит просмотрщик после установки.</p></div>
+      {#if desktop}
+        <button onclick={() => run('Скачиваем и устанавливаем Увязку…', install)}>Установить с GitHub</button>
+      {:else}
+        <a class="button" href="https://github.com/proovcme/uvyazka/releases/tag/v0.4.0-alpha.5" target="_blank" rel="noopener noreferrer" onclick={() => { checkAfterDownload = true; }}>Скачать установщик <Icon name="external" /></a>
+      {/if}
+    </div>
+    {#if desktop}<p class="muted">Установится предварительный выпуск для Windows.</p>{/if}
+  {:else if !busy}
+    <button class="quiet" onclick={() => run('Подключаем Увязку…', () => connect(companionAddress()))}>Повторить подключение</button>
+  {/if}
+  <details class="engineering-option">
+    <summary>Подключить вручную</summary>
+    <form onsubmit={(event) => { event.preventDefault(); void run('Подключаем Увязку…', () => connect(url)); }}>
+      <label for="uvyazka-address">Локальный адрес Увязки</label>
+      <input id="uvyazka-address" type="url" bind:value={url} oninput={clearConnection} required disabled={!!busy} />
+      <div class="source-actions">
+        <button class="quiet" disabled={!!busy || !url.trim()}>Подключить по адресу</button>
+        <a class="button quiet" href="https://github.com/proovcme/uvyazka/releases" target="_blank" rel="noopener noreferrer" onclick={() => { checkAfterDownload = true; }}>Выпуски на GitHub <Icon name="external" /></a>
+      </div>
+    </form>
+  </details>
+  {#if connected && projects.length}
+    <details class="engineering-option" bind:open={showProjects} ontoggle={(event) => { if (event.currentTarget.open) void run('Загружаем файлы проекта…', selectProject); }}>
+    <summary>Проекты Увязки и импорт в Лес</summary>
     {#if projects.length > 1}
       <label for="uvyazka-project">Файлы проекта</label>
       <select id="uvyazka-project" bind:value={project} disabled={!!busy || !project} onchange={() => run('Читаю файлы проекта…', selectProject)}>
@@ -110,7 +156,7 @@
       {#if useProject && localProject}
         <button class="quiet" disabled={!!busy} onclick={() => useProject?.(localProject)}>Открыть проект в чате</button>
       {/if}
-      <a class="button quiet" href={`${connected}simulation/?project=${encodeURIComponent(project)}`} target="_blank" rel="noopener noreferrer">Открыть вьювер Увязки<Icon name="external" /></a></div>{/if}
+    </div>{/if}
     {#if project && view === 'files'}
       <form onsubmit={(event) => { event.preventDefault(); void run('Ищу файлы…', () => loadFiles()); }}>
         <label for="uvyazka-file-query">Имя файла или часть пути</label><input id="uvyazka-file-query" type="search" bind:value={query} maxlength="128" disabled={!!busy} />
@@ -143,11 +189,22 @@
     </ul>
     {#if next !== null}<button class="quiet" disabled={!!busy} onclick={() => run('Читаю следующие снимки…', () => load(true))}>Ещё снимки</button>{/if}
     {/if}
+    </details>
   {/if}
   {#if busy}<p role="status" aria-live="polite">{busy}</p><progress aria-label={busy}></progress>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if failure}<p class="error" role="alert">{failure}</p>{/if}
-  <UvyazkaInstall {reason} />
-  <p class="muted">Список проектов берётся из Увязки. Просмотр открывается в Увязке. Для поиска по содержимому сначала добавьте файл в индекс Леса.</p>
+  {#if reason !== 'ENGINEERING_DESKTOP_NOT_INSTALLED'}<UvyazkaInstall {reason} />{/if}
   <div class="modal-footer"><button class="quiet" onclick={close}><Icon name="back" />Вернуться в чат</button></div>
 </Modal>
+
+<style>
+  .engineering-entry { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center; gap:12px 20px; padding:16px; border-radius:12px; background:var(--forest-floor); }
+  .engineering-entry h3 { margin:0 0 4px; }
+  .engineering-entry p { margin:0; }
+  .engineering-option { border-top:1px solid var(--forest-line); margin-top:10px; }
+  .engineering-option summary { cursor:pointer; min-height:44px; padding:12px 0; font-weight:650; }
+  .engineering-option form { margin-bottom:10px; }
+  .engineering-option .source-actions { margin-top:10px; }
+  @media (max-width:560px) { .engineering-entry { grid-template-columns:1fr; } }
+</style>

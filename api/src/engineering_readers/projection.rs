@@ -142,7 +142,94 @@ fn dwg_sheets<'a>(
     sheets
 }
 
-pub(super) fn dwg_objects(value: &Value) -> Result<Vec<Value>> {
+pub(super) struct DwgProjection {
+    pub objects: Vec<Value>,
+    pub omitted: usize,
+    pub omitted_inserts: usize,
+    pub attributes_indexed_separately: usize,
+}
+
+fn remove_redundant_large_insert_attributes(objects: &mut [Value]) -> usize {
+    let candidates: Vec<_> = objects
+        .iter()
+        .enumerate()
+        .filter(|(_, object)| {
+            matches!(object["category"].as_str(), Some("INSERT" | "MINSERT"))
+                && object["dwg_insert"].is_null()
+                && object["properties"]["attributes"].is_array()
+                && object.to_string().len() > les_core::engineering::MAX_OBJECT_BYTES
+        })
+        .collect();
+    if candidates.is_empty() {
+        return 0;
+    }
+    // After the document cap, prove every attribute will still have its own source anchor.
+    let separate: BTreeSet<_> = objects
+        .iter()
+        .filter(|object| object["section"] == "elements" && object["category"] == "ATTRIB")
+        .filter_map(|object| {
+            let properties = &object["properties"];
+            Some((
+                text(&properties["ownerBlockRecordSoftId"])?,
+                text(&object["native_id"])?,
+                properties["tag"].as_str()?,
+                properties["text"].as_str()?,
+            ))
+        })
+        .collect();
+    let verified: Vec<_> = candidates
+        .into_iter()
+        .filter_map(|(index, object)| {
+            let owner = text(&object["native_id"])?;
+            let attributes = object["properties"]["attributes"].as_array()?;
+            let present = |attribute: &Value| {
+                text(&attribute["handle"])
+                    .zip(attribute["tag"].as_str())
+                    .zip(attribute["value"].as_str())
+                    .is_some_and(|((handle, tag), value)| {
+                        separate.contains(&(owner, handle, tag, value))
+                    })
+            };
+            (!attributes.is_empty() && attributes.iter().all(present))
+                .then_some((index, attributes.len()))
+        })
+        .collect();
+    let mut count = 0;
+    for (index, attributes) in verified {
+        let properties = objects[index]["properties"].as_object_mut().unwrap();
+        properties.remove("attributes");
+        properties.insert("attributes_indexed_separately".into(), json!(attributes));
+        count += attributes;
+    }
+    count
+}
+
+fn bound_dwg_objects(mut objects: Vec<Value>, limit: usize) -> DwgProjection {
+    let omitted = objects.len().saturating_sub(limit);
+    let mut omitted_inserts = 0;
+    if omitted > 0 {
+        objects.sort_by_key(|object| match object["section"].as_str() {
+            Some("layouts" | "layers" | "blocks" | "dwg_table_rows") => 0,
+            _ if object["dwg_insert"].is_object() => 1,
+            _ if object["properties"]["text"].is_string() => 2,
+            _ => 3,
+        });
+        omitted_inserts = objects[limit..]
+            .iter()
+            .filter(|object| object["dwg_insert"].is_object())
+            .count();
+        objects.truncate(limit);
+    }
+    let attributes_indexed_separately = remove_redundant_large_insert_attributes(&mut objects);
+    DwgProjection {
+        objects,
+        omitted,
+        omitted_inserts,
+        attributes_indexed_separately,
+    }
+}
+
+pub(super) fn dwg_objects(value: &Value) -> Result<DwgProjection> {
     if value["contract"] != "UvyazkaCadMetadata" || value["version"] != 1 {
         return Err(FAILED);
     }
@@ -151,6 +238,12 @@ pub(super) fn dwg_objects(value: &Value) -> Result<Vec<Value>> {
     let blocks = sections["blocks"].as_array().ok_or(FAILED)?;
     let elements = sections["elements"].as_array().ok_or(FAILED)?;
     let layers = sections["layers"].as_array().ok_or(FAILED)?;
+    if [layouts, blocks, elements, layers]
+        .iter()
+        .all(|items| items.is_empty())
+    {
+        return Err("DWG_READER_EMPTY_RESULT");
+    }
     let sheets = dwg_sheets(layouts, elements);
     let mut layer_handles = BTreeMap::new();
     for layer in layers {
@@ -295,21 +388,87 @@ pub(super) fn dwg_objects(value: &Value) -> Result<Vec<Value>> {
         .into_iter()
         .filter_map(|(owner, sheet)| sheet.map(|sheet| (owner, sheet.context())))
         .collect();
-    let remaining = super::MAX_OBJECTS.saturating_sub(objects.len());
     objects.extend(super::dwg_tables::objects(
         elements,
         layouts,
         blocks,
         &sheet_context,
         &layer_handles,
-        remaining,
+        super::MAX_OBJECTS,
     ));
-    Ok(objects)
+    Ok(bound_dwg_objects(objects, super::MAX_OBJECTS))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_dwg_keeps_addressable_rows_and_discloses_omissions() {
+        let objects = vec![
+            json!({"section":"elements","native_id":"16","properties":{"text":"Надпись"}}),
+            json!({"section":"elements","native_id":"17","dwg_insert":{"quantity":2}}),
+            json!({"section":"dwg_table_rows","native_id":"18"}),
+            json!({"section":"layouts","native_id":"19"}),
+            json!({"section":"elements","native_id":"20","dwg_insert":{"quantity":1}}),
+        ];
+        let projection = bound_dwg_objects(objects.clone(), 3);
+        assert_eq!(projection.omitted, 2);
+        assert_eq!(projection.omitted_inserts, 1);
+        assert_eq!(
+            projection.objects,
+            vec![objects[2].clone(), objects[3].clone(), objects[1].clone()]
+        );
+        assert_eq!(bound_dwg_objects(objects.clone(), 5).objects, objects);
+    }
+
+    #[test]
+    fn empty_dwg_decoder_result_is_a_reader_error() {
+        let drawing = json!({"contract":"UvyazkaCadMetadata","version":1,"sections":{
+            "layers":[],"blocks":[],"layouts":[],"elements":[]
+        }});
+        assert!(matches!(
+            dwg_objects(&drawing),
+            Err("DWG_READER_EMPTY_RESULT")
+        ));
+    }
+
+    #[test]
+    fn removes_only_oversized_duplicates_with_retained_attribute_anchors() {
+        let value = "атрибут".repeat(5_000);
+        let attrs = ["B", "C"].map(|handle| json!({"handle":handle,"tag":"TAG","value":value}));
+        let mut objects = vec![
+            json!({"section":"elements","category":"INSERT","native_id":"A",
+            "properties":{"attributes":attrs}}),
+        ];
+        objects.extend(["B", "C"].map(|handle| json!({"section":"elements","category":"ATTRIB",
+            "native_id":handle,"properties":{"ownerBlockRecordSoftId":"A","tag":"TAG","text":value}})));
+        let source = objects.clone();
+        let projected = bound_dwg_objects(objects, 3);
+        assert_eq!(projected.attributes_indexed_separately, 2);
+        assert_eq!(
+            projected.objects[0]["properties"]["attributes_indexed_separately"],
+            2
+        );
+        assert_eq!(projected.objects[0]["properties"].get("attributes"), None);
+        assert_eq!(&projected.objects[1..], &source[1..]);
+
+        let incomplete = bound_dwg_objects(source[..2].to_vec(), 3);
+        assert_eq!(incomplete.attributes_indexed_separately, 0);
+        assert_eq!(incomplete.objects[0], source[0]);
+
+        let mut structured = source;
+        structured[0]["dwg_insert"] = json!({"space":"model"});
+        let structured = bound_dwg_objects(structured, 3);
+        assert_eq!(structured.attributes_indexed_separately, 0);
+        assert_eq!(
+            structured.objects[0]["properties"]["attributes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 
     #[test]
     fn dwg_inventory_projects_only_inserts_owned_by_model_space() {
@@ -329,7 +488,7 @@ mod tests {
                 {"type":"VIEWPORT","handle":"54","ownerBlockRecordSoftId":"40","name":"View"}
             ]
         }});
-        let objects = dwg_objects(&drawing).unwrap();
+        let objects = dwg_objects(&drawing).unwrap().objects;
         let inserts = objects
             .iter()
             .filter(|o| o["dwg_insert"].is_object())
@@ -405,7 +564,7 @@ mod tests {
                 {"handle":"24","ownerBlockRecordSoftId":"F2","type":"MTEXT","text":"Другой текст того же размера","textHeight":6},
                 {"handle":"25","ownerBlockRecordSoftId":"F0","type":"TEXT","text":"Модель","textHeight":100},
                 {"handle":"26","ownerBlockRecordSoftId":"ZZ","type":"TEXT","text":"Локальное определение блока","textHeight":100}]}});
-        let rows = dwg_objects(&drawing).unwrap();
+        let rows = dwg_objects(&drawing).unwrap().objects;
         let row = |id| rows.iter().find(|row| row["native_id"] == id).unwrap();
         assert_eq!(
             row("22")["drawing_sheet"],
