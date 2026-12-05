@@ -1,0 +1,1089 @@
+import { ThicketView, SPECIES_STYLE } from '/thicket.js';
+import { FirstPersonForest } from '/forest3d.js';
+
+const state = {
+  mode: 'table', // 'table' | 'thicket' | 'fpv'
+  layoutMode: 'folders', // 'folders' | 'semantic'
+  groupBy: 'semantic', // 'none' | 'semantic' | 'grove' | 'versions' | 'species'
+  query: '',
+  species: '',
+  grove: '',
+  subfolder: '',
+  topic: '',
+  onlyDups: false,
+  onlyVersions: false,
+  minSize: 0,
+  dateFilter: 'all',
+  sortBy: 'mtime', // 'name' | 'grove' | 'size' | 'mtime'
+  sortDir: 'desc', // 'asc' | 'desc'
+  selectedId: null,
+  selectedFile: null,
+  forestLoaded: false,
+  forest: null,
+  hits: [],
+};
+
+const els = {
+  rootSelect: document.getElementById('root-select'),
+  searchInput: document.getElementById('search-input'),
+  searchMeta: document.getElementById('search-meta'),
+  statusPill: document.getElementById('status-pill'),
+  statusText: document.getElementById('status-text'),
+  speciesPills: document.getElementById('species-pills'),
+  groupSelect: document.getElementById('group-select'),
+  sizeFilter: document.getElementById('size-filter'),
+  dateFilter: document.getElementById('date-filter'),
+  groveSelect: document.getElementById('grove-select'),
+  verToggle: document.getElementById('ver-toggle'),
+  dupToggle: document.getElementById('dup-toggle'),
+  dupBadge: document.getElementById('dup-badge'),
+  tableBody: document.getElementById('table-body'),
+  tableEmpty: document.getElementById('table-empty'),
+  modeBtns: Array.from(document.querySelectorAll('.mode-btn')),
+  layoutBtns: Array.from(document.querySelectorAll('.layout-btn')),
+  views: {
+    table: document.getElementById('view-table'),
+    thicket: document.getElementById('view-thicket'),
+    fpv: document.getElementById('view-fpv'),
+  },
+  inspector: document.getElementById('inspector'),
+  inspClose: document.getElementById('insp-close'),
+  inspSpecies: document.getElementById('insp-species'),
+  inspName: document.getElementById('insp-name'),
+  inspPath: document.getElementById('insp-path'),
+  inspMeta: document.getElementById('insp-meta'),
+  inspMedia: document.getElementById('insp-media'),
+  inspTextSec: document.getElementById('insp-text-section'),
+  inspTextTitle: document.getElementById('insp-text-title'),
+  inspText: document.getElementById('insp-text'),
+  inspVersionsSec: document.getElementById('insp-versions-section'),
+  inspVersionsCount: document.getElementById('insp-versions-count'),
+  inspVersions: document.getElementById('insp-versions'),
+  inspDupsSec: document.getElementById('insp-dups-section'),
+  inspDupsCount: document.getElementById('insp-dups-count'),
+  inspDups: document.getElementById('insp-dups'),
+  inspNeighborsSec: document.getElementById('insp-neighbors-section'),
+  inspNeighbors: document.getElementById('insp-neighbors'),
+  inspReveal: document.getElementById('insp-reveal'),
+  inspOpen: document.getElementById('insp-open'),
+  inspGotoThicket: document.getElementById('insp-goto-thicket'),
+  inspGoto3d: document.getElementById('insp-goto-3d'),
+};
+
+const thicket = new ThicketView(
+  document.getElementById('thicket-canvas'),
+  document.getElementById('thicket-tooltip'),
+  {
+    onSelect: (id) => selectFile(id),
+    onEnter3D: (tree) => {
+      switchMode('fpv');
+      selectFile(tree.id);
+      setTimeout(() => fpv.flyToTree(tree), 120);
+    },
+  }
+);
+
+const fpv = new FirstPersonForest(
+  document.getElementById('fpv-container'),
+  document.getElementById('fpv-location'),
+  document.getElementById('fpv-hover'),
+  document.getElementById('fpv-minimap'),
+  {
+    onSelect: (id) => selectFile(id),
+  }
+);
+
+function fmtBytes(b) {
+  if (!b) return '0 Б';
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+  return `${(b / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${u[i]}`;
+}
+
+function fmtDate(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  return d.toLocaleDateString('ru-RU', { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function sanitizeSnippet(html) {
+  return escapeHtml(html)
+    .replace(/&lt;mark&gt;/g, '<mark>')
+    .replace(/&lt;\/mark&gt;/g, '</mark>');
+}
+
+function switchMode(mode) {
+  state.mode = mode;
+  els.modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  Object.entries(els.views).forEach(([k, el]) => el.classList.toggle('active', k === mode));
+
+  if (mode === 'thicket') {
+    requestAnimationFrame(() => thicket.resize());
+  }
+  fpv.setActive(mode === 'fpv');
+}
+
+function switchLayout(layout) {
+  state.layoutMode = layout;
+  els.layoutBtns.forEach((b) => b.classList.toggle('active', b.dataset.layout === layout));
+  thicket.setLayoutMode(layout);
+  fpv.setLayoutMode(layout);
+}
+
+let searchTimer = null;
+function scheduleSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 85);
+}
+
+async function runSearch() {
+  const params = new URLSearchParams();
+  if (state.query.trim()) params.set('q', state.query.trim());
+  if (state.species) params.set('species', state.species);
+  if (state.grove) params.set('grove', state.grove);
+  if (state.onlyDups) params.set('dups', '1');
+  params.set('limit', '250');
+
+  const res = await fetch('/api/search?' + params.toString());
+  if (!res.ok) return;
+  const data = await res.json();
+  state.hits = data.hits || [];
+
+  const isFiltered = Boolean(state.query.trim() || state.species || state.grove || state.onlyDups);
+  els.searchMeta.textContent = `${data.total.toLocaleString('ru-RU')} · ${data.elapsed_ms} мс`;
+
+  renderTable(state.hits);
+  thicket.setSearchHits(state.hits, isFiltered);
+  fpv.setSearchHits(state.hits, isFiltered);
+}
+
+function semanticTopicForHit(h) {
+  const sgroves = state.forest?.semantic_groves || [];
+  if (!sgroves.length) return h.grove || 'Общая поляна';
+  let best = sgroves[0].label;
+  let bestD = Infinity;
+  for (const g of sgroves) {
+    const d = (h.sx - g.x) ** 2 + (h.scz - g.z) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = g.label;
+    }
+  }
+  return best;
+}
+
+function formatSummary(h) {
+  if (h.snippet && h.snippet.trim()) {
+    return sanitizeSnippet(h.snippet);
+  }
+  const ext = (h.ext || '').toUpperCase();
+  if (h.text_status === 'ocr_pending') return '<span class="muted">Ожидает распознавания OCR…</span>';
+  if (h.text_status === 'pending') return '<span class="muted">Ожидает чтения текста…</span>';
+  if (h.species === 'image') return `<span class="muted">Изображение ${ext} (${fmtBytes(h.size)})</span>`;
+  if (h.species === 'cad') return `<span class="muted">Чертёж/модель ${ext} (${fmtBytes(h.size)})</span>`;
+  if (h.species === 'archive') return `<span class="muted">Архив ${ext} (${fmtBytes(h.size)})</span>`;
+  return `<span class="muted">${ext || 'Файл'} · ${fmtBytes(h.size)}</span>`;
+}
+
+function dirFromRelPath(relPath, fallbackGrove) {
+  if (!relPath) return fallbackGrove || '';
+  const idx = relPath.lastIndexOf('/');
+  return idx > 0 ? relPath.slice(0, idx) : (fallbackGrove || 'Корень папки');
+}
+
+function renderHitRow(h) {
+  const st = SPECIES_STYLE[h.species] || SPECIES_STYLE.other;
+  const dup = h.dup_count > 1 ? `<span class="dup-chip">×${h.dup_count}</span>` : '';
+  const ver = h.version_count > 1
+    ? `<span class="ver-chip ${h.is_latest_version ? '' : 'old'}">v${h.version_count}${h.is_latest_version ? ' · свежая' : ''}</span>`
+    : '';
+  const ocr = h.text_status === 'ocr' ? `<span class="match-chip ocr">OCR</span>` : '';
+  const mchip = h.match_kind === 'hybrid'
+    ? `<span class="match-chip hybrid">BM25 + Смысл</span>`
+    : h.match_kind === 'semantic'
+    ? `<span class="match-chip semantic">Смысл</span>`
+    : '';
+  const sel = h.id === state.selectedId ? ' selected' : '';
+  const folderPath = dirFromRelPath(h.rel_path, h.grove);
+  return `<tr data-id="${h.id}" class="${sel}">
+    <td>
+      <div class="file-cell-name">
+        <span class="swatch" style="width:9px;height:9px;border-radius:50%;background:${st.color};flex-shrink:0"></span>
+        <span class="fname" title="${escapeHtml(h.rel_path)}">${escapeHtml(h.name)}</span>
+        ${mchip}${ocr}${ver}${dup}
+      </div>
+    </td>
+    <td><div class="file-snippet" style="margin-top:0">${formatSummary(h)}</div></td>
+    <td><span class="grove-tag" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</span></td>
+    <td class="num-cell">${fmtBytes(h.size)}</td>
+    <td class="num-cell">${fmtDate(h.mtime)}</td>
+  </tr>`;
+}
+
+function applyTableFiltersAndSort(hits) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  let visible = hits.filter((h) => {
+    if (state.topic && semanticTopicForHit(h) !== state.topic) return false;
+    if (state.subfolder) {
+      const folder = dirFromRelPath(h.rel_path, h.grove);
+      if (folder !== state.subfolder && !folder.startsWith(state.subfolder + '/')) return false;
+    }
+    if (state.onlyVersions && !(h.version_count > 1)) return false;
+    if (state.minSize > 0 && (h.size || 0) < state.minSize) return false;
+    if (state.dateFilter !== 'all') {
+      const ageDays = (nowSec - (h.mtime || 0)) / 86400;
+      if (state.dateFilter === '7d' && ageDays > 7) return false;
+      if (state.dateFilter === '30d' && ageDays > 30) return false;
+      if (state.dateFilter === '365d' && ageDays > 365) return false;
+      if (state.dateFilter === 'old' && ageDays <= 365) return false;
+    }
+    return true;
+  });
+
+  // Sort (when user clicked a column header or browsing without query)
+  const dir = state.sortDir === 'asc' ? 1 : -1;
+  visible = visible.slice().sort((a, b) => {
+    if (state.sortBy === 'name') return a.name.localeCompare(b.name, 'ru') * dir;
+    if (state.sortBy === 'grove') return a.grove.localeCompare(b.grove, 'ru') * dir;
+    if (state.sortBy === 'size') return ((a.size || 0) - (b.size || 0)) * dir;
+    return ((a.mtime || 0) - (b.mtime || 0)) * dir;
+  });
+  return visible;
+}
+
+function renderTable(hits) {
+  const visible = applyTableFiltersAndSort(hits);
+  if (!visible.length) {
+    els.tableBody.innerHTML = '';
+    els.tableEmpty.classList.remove('hidden');
+    return;
+  }
+  els.tableEmpty.classList.add('hidden');
+
+  if (state.groupBy === 'none' || state.query.trim()) {
+    els.tableBody.innerHTML = visible.map(renderHitRow).join('');
+    return;
+  }
+
+  const groups = new Map();
+  for (const h of visible) {
+    let key = '';
+    if (state.groupBy === 'semantic') {
+      key = `Смысловая поляна: ${semanticTopicForHit(h)}`;
+    } else if (state.groupBy === 'grove') {
+      key = `Роща: ${h.grove}`;
+    } else if (state.groupBy === 'versions') {
+      key = h.version_count > 1 ? `Файлы с версиями (v2+)` : `Одиночные файлы (без версий)`;
+    } else if (state.groupBy === 'species') {
+      key = (SPECIES_STYLE[h.species] || SPECIES_STYLE.other).label;
+    }
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  }
+
+  const html = [];
+  for (const [gLabel, items] of groups.entries()) {
+    const totalSz = items.reduce((acc, x) => acc + (x.size || 0), 0);
+    html.push(`<tr class="group-row"><td colspan="5">${escapeHtml(gLabel)}<span class="group-row-meta">${items.length} файлов · ${fmtBytes(totalSz)}</span></td></tr>`);
+    for (const h of items) {
+      html.push(renderHitRow(h));
+    }
+  }
+  els.tableBody.innerHTML = html.join('');
+}
+
+async function selectFile(id) {
+  state.selectedId = id;
+  thicket.setSelected(id);
+  fpv.setSelected(id);
+
+  document.querySelectorAll('#table-body tr.selected').forEach((tr) => tr.classList.remove('selected'));
+  const activeRow = document.querySelector(`#table-body tr[data-id="${id}"]`);
+  if (activeRow) activeRow.classList.add('selected');
+
+  const res = await fetch(`/api/file/${id}`);
+  if (!res.ok) return;
+  const detail = await res.json();
+  state.selectedFile = detail.file;
+  renderInspector(detail);
+}
+
+function renderInspector(detail) {
+  const f = detail.file;
+  const st = SPECIES_STYLE[f.species] || SPECIES_STYLE.other;
+
+  els.inspSpecies.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${st.color}"></span> ${escapeHtml(st.label)}`;
+  els.inspName.textContent = f.name;
+  els.inspPath.textContent = f.rel_path;
+
+  const statusLabels = {
+    indexed: 'Текст в индексе',
+    ocr: 'Распознано Apple Vision OCR',
+    pending: 'Ожидает разбора',
+    ocr_pending: 'Ожидает OCR',
+    empty: 'Нет текста',
+    skipped: 'Только метаданные',
+    error: 'Не удалось разобрать',
+  };
+  els.inspMeta.innerHTML = `
+    <div><span>Роща</span><strong>${escapeHtml(f.grove)}</strong></div>
+    <div><span>Размер</span><strong>${fmtBytes(f.size)}</strong></div>
+    <div><span>Изменён</span><strong>${fmtDate(f.mtime)}</strong></div>
+    <div><span>Индекс</span><strong>${statusLabels[f.text_status] || f.text_status}</strong></div>
+  `;
+
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(f.ext)) {
+    els.inspMedia.innerHTML = `<img src="/api/file/${f.id}/raw" alt="${escapeHtml(f.name)}" loading="lazy" />`;
+    els.inspMedia.classList.remove('hidden');
+  } else {
+    els.inspMedia.innerHTML = '';
+    els.inspMedia.classList.add('hidden');
+  }
+
+  if (detail.text_preview && detail.text_preview.trim()) {
+    els.inspTextTitle.textContent = f.text_status === 'ocr'
+      ? 'Текст со скриншота (Apple Vision OCR)'
+      : 'Содержимое из индекса';
+    els.inspText.textContent = detail.text_preview;
+    els.inspTextSec.classList.remove('hidden');
+  } else {
+    els.inspTextSec.classList.add('hidden');
+  }
+
+  if (detail.versions && detail.versions.length > 1) {
+    els.inspVersionsCount.textContent = detail.versions.length;
+    els.inspVersions.innerHTML = detail.versions.map((v, idx) => {
+      const badge = idx === 0 ? ' · свежая' : '';
+      const cur = v.id === f.id ? ' (текущий)' : '';
+      return `<li><button data-jump="${v.id}"><strong>${escapeHtml(v.name)}${cur}</strong><span>${fmtDate(v.mtime)} · ${fmtBytes(v.size)}${badge} · ${escapeHtml(v.grove)}</span></button></li>`;
+    }).join('');
+    els.inspVersionsSec.classList.remove('hidden');
+  } else {
+    els.inspVersionsSec.classList.add('hidden');
+  }
+
+  if (detail.duplicates && detail.duplicates.length) {
+    els.inspDupsCount.textContent = detail.duplicates.length;
+    els.inspDups.innerHTML = detail.duplicates.map((d) =>
+      `<li><button data-jump="${d.id}"><strong>${escapeHtml(d.name)}</strong><span>${escapeHtml(d.rel_path)}</span></button></li>`
+    ).join('');
+    els.inspDupsSec.classList.remove('hidden');
+  } else {
+    els.inspDupsSec.classList.add('hidden');
+  }
+
+  if (detail.neighbors && detail.neighbors.length) {
+    els.inspNeighbors.innerHTML = detail.neighbors.map((n) =>
+      `<li><button data-jump="${n.id}"><strong>${escapeHtml(n.name)}</strong><span>${escapeHtml(n.rel_path)} · ${fmtBytes(n.size)}</span></button></li>`
+    ).join('');
+    els.inspNeighborsSec.classList.remove('hidden');
+  } else {
+    els.inspNeighborsSec.classList.add('hidden');
+  }
+
+  els.inspector.classList.remove('hidden');
+  if (state.mode === 'thicket') requestAnimationFrame(() => thicket.resize());
+  if (state.mode === 'fpv') requestAnimationFrame(() => fpv.resize());
+}
+
+function renderFilters(status) {
+  const pills = [
+    `<button class="pill ${state.species === '' ? 'active' : ''}" data-species="">Все <span class="cnt">${status.total_files.toLocaleString('ru-RU')}</span></button>`,
+  ];
+  for (const sp of status.species || []) {
+    const st = SPECIES_STYLE[sp.species] || SPECIES_STYLE.other;
+    const act = state.species === sp.species ? 'active' : '';
+    const humanLabel = sp.label.includes(' · ') ? sp.label.split(' · ')[1] : sp.label;
+    pills.push(`<button class="pill ${act}" data-species="${sp.species}">
+      <span class="swatch" style="background:${st.color}"></span>
+      ${escapeHtml(humanLabel)}
+      <span class="cnt">${sp.count.toLocaleString('ru-RU')}</span>
+    </button>`);
+  }
+  els.speciesPills.innerHTML = pills.join('');
+
+  const curGrove = els.groveSelect.value;
+  const opts = ['<option value="">Все рощи</option>'];
+  for (const g of status.groves || []) {
+    opts.push(`<option value="${escapeHtml(g.label)}">${escapeHtml(g.label)} (${g.count})</option>`);
+  }
+  els.groveSelect.innerHTML = opts.join('');
+  els.groveSelect.value = curGrove;
+
+  els.dupBadge.textContent = status.dup_files
+    ? `${status.dup_files} · ${fmtBytes(status.dup_wasted_bytes)}`
+    : '0';
+}
+
+async function loadForest() {
+  const res = await fetch('/api/forest');
+  if (!res.ok) return;
+  const data = await res.json();
+  state.forest = data;
+  state.forestLoaded = true;
+  thicket.setForest(data);
+  fpv.setForest(data);
+}
+
+let lastPhase = '';
+let pollTimer = null;
+async function pollStatus() {
+  clearTimeout(pollTimer);
+  try {
+    const res = await fetch('/api/status');
+    if (!res.ok) return;
+    const st = await res.json();
+
+    // Sync root selector
+    if (st.root) {
+      let exists = Array.from(els.rootSelect.options).some((o) => o.value === st.root);
+      if (!exists) {
+        const opt = document.createElement('option');
+        opt.value = st.root;
+        opt.textContent = st.root.split('/').pop() || st.root;
+        els.rootSelect.appendChild(opt);
+      }
+      els.rootSelect.value = st.root;
+    }
+
+    els.statusPill.className = `status-pill ${st.phase}`;
+    if (st.phase === 'scanning') {
+      els.statusText.textContent = 'Сканирование леса…';
+    } else if (st.phase === 'extracting') {
+      els.statusText.textContent = `Текст: ${st.text_extracted} / ${st.text_total}`;
+    } else if (st.phase === 'ocr') {
+      els.statusText.textContent = `OCR: ${st.ocr_done} / ${st.ocr_total}`;
+    } else if (st.phase === 'embedding') {
+      els.statusText.textContent = `Нейро-индекс: ${st.neural_done} / ${st.neural_total}`;
+    } else if (st.phase === 'error') {
+      els.statusText.textContent = 'Ошибка записи индекса';
+    } else if (st.neural_done < st.neural_total) {
+      els.statusText.textContent = `Поиск доступен · нейроиндекс ${st.neural_done} из ${st.neural_total}`;
+    } else {
+      const vecPart = st.vec_bytes ? ` · int8 ${fmtBytes(st.vec_bytes)}` : '';
+      els.statusText.textContent = `Готов · ${st.total_files.toLocaleString('ru-RU')}${vecPart}`;
+    }
+
+    renderIndexPanel(st);
+
+    if (st.total_files > 0 && (!state.forestLoaded || lastPhase === 'scanning')) {
+      renderFilters(st);
+      await loadForest();
+      await runSearch();
+    } else if (st.phase === 'ready' && lastPhase !== 'ready') {
+      renderFilters(st);
+      await loadForest();
+      await runSearch();
+    } else if ((st.phase === 'ocr' && lastPhase === 'extracting') || (st.phase === 'embedding' && lastPhase === 'ocr')) {
+      await loadForest();
+    }
+    lastPhase = st.phase;
+
+    if (st.phase !== 'ready' && st.phase !== 'error') {
+      pollTimer = setTimeout(pollStatus, 900);
+    }
+  } catch {
+    pollTimer = setTimeout(pollStatus, 1500);
+  }
+}
+
+// Event wiring
+els.modeBtns.forEach((btn) => {
+  btn.addEventListener('click', () => switchMode(btn.dataset.mode));
+});
+els.layoutBtns.forEach((btn) => {
+  btn.addEventListener('click', () => switchLayout(btn.dataset.layout));
+});
+
+fetch('/api/roots').then(async (res) => {
+  if (!res.ok) return;
+  for (const path of await res.json()) {
+    if (!Array.from(els.rootSelect.options).some((o) => o.value === path)) {
+      els.rootSelect.add(new Option(path.split(/[/\\]/).pop(), path));
+    }
+  }
+}).catch(() => { /* The active folder also arrives in /api/status. */ });
+
+els.rootSelect.addEventListener('change', async (e) => {
+  const newPath = e.target.value;
+  currentPlan = null;
+  orgModal.classList.add('hidden');
+  state.forestLoaded = false;
+  state.species = '';
+  state.grove = '';
+  state.onlyDups = false;
+  els.dupToggle.classList.remove('active');
+  els.inspector.classList.add('hidden');
+  lastPhase = '';
+  await fetch('/api/switch-root', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: newPath }),
+  });
+  pollStatus();
+});
+
+els.searchInput.addEventListener('input', (e) => {
+  state.query = e.target.value;
+  scheduleSearch();
+});
+
+els.speciesPills.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-species]');
+  if (!btn) return;
+  state.species = btn.dataset.species;
+  els.speciesPills.querySelectorAll('.pill').forEach((p) => p.classList.toggle('active', p === btn));
+  runSearch();
+});
+
+els.groveSelect.addEventListener('change', (e) => {
+  state.grove = e.target.value;
+  runSearch();
+});
+
+els.dupToggle.addEventListener('click', () => {
+  state.onlyDups = !state.onlyDups;
+  els.dupToggle.classList.toggle('active', state.onlyDups);
+  runSearch();
+});
+
+els.tableBody.addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-id]');
+  if (!tr) return;
+  selectFile(Number(tr.dataset.id));
+});
+
+els.inspClose.addEventListener('click', () => {
+  els.inspector.classList.add('hidden');
+  if (state.mode === 'thicket') requestAnimationFrame(() => thicket.resize());
+  if (state.mode === 'fpv') requestAnimationFrame(() => fpv.resize());
+});
+
+els.inspReveal.addEventListener('click', () => {
+  if (state.selectedId) fetch(`/api/file/${state.selectedId}/reveal`, { method: 'POST' });
+});
+els.inspOpen.addEventListener('click', () => {
+  if (state.selectedId) fetch(`/api/file/${state.selectedId}/open`, { method: 'POST' });
+});
+els.inspGotoThicket.addEventListener('click', () => {
+  if (!state.selectedFile) return;
+  switchMode('thicket');
+  const fx = state.layoutMode === 'semantic' ? state.selectedFile.sx : state.selectedFile.x;
+  const fz = state.layoutMode === 'semantic' ? state.selectedFile.sz : state.selectedFile.z;
+  setTimeout(() => thicket.focusPoint(fx, fz, 10), 60);
+});
+els.inspGoto3d.addEventListener('click', () => {
+  if (!state.selectedFile) return;
+  switchMode('fpv');
+  const tree = state.forest?.trees?.find((t) => t.id === state.selectedFile.id);
+  setTimeout(() => fpv.flyToTree(tree || state.selectedFile), 160);
+});
+
+els.inspector.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-jump]');
+  if (!btn) return;
+  selectFile(Number(btn.dataset.jump));
+});
+
+// Thicket controls
+document.getElementById('thicket-zoom-in').addEventListener('click', () => thicket.zoomBy(1.35));
+document.getElementById('thicket-zoom-out').addEventListener('click', () => thicket.zoomBy(1 / 1.35));
+document.getElementById('thicket-reset').addEventListener('click', () => thicket.resetView());
+document.getElementById('thicket-focus-hits').addEventListener('click', () => thicket.focusHits());
+
+// 3D HUD controls
+document.getElementById('fpv-prev-hit').addEventListener('click', () => fpv.stepHit(-1));
+document.getElementById('fpv-next-hit').addEventListener('click', () => fpv.stepHit(1));
+document.getElementById('fpv-tour').addEventListener('click', (e) => {
+  const on = fpv.toggleTour();
+  e.target.textContent = on ? 'Пауза тропы' : 'Тропа поиска';
+});
+document.getElementById('fpv-altitude').addEventListener('click', (e) => {
+  const high = fpv.toggleAltitude();
+  e.target.textContent = high ? 'На землю' : 'Над кронами';
+});
+document.getElementById('fpv-atmosphere').addEventListener('click', (e) => {
+  const twilight = fpv.toggleAtmosphere();
+  e.target.textContent = twilight ? 'Утро' : 'Сумерки';
+});
+
+// Keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  if (e.key === '/' && !inInput) {
+    e.preventDefault();
+    els.searchInput.focus();
+    els.searchInput.select();
+  } else if (e.key === 'Escape') {
+    if (inInput) {
+      els.searchInput.blur();
+    } else {
+      els.inspector.classList.add('hidden');
+    }
+  } else if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.key === '1') switchMode('table');
+    if (e.key === '2') switchMode('thicket');
+    if (e.key === '3') switchMode('fpv');
+  }
+});
+
+window.addEventListener('resize', () => {
+  if (state.mode === 'thicket') thicket.resize();
+  if (state.mode === 'fpv') fpv.resize();
+});
+
+pollStatus();
+
+// Auto-Organize Dry-Run Modal
+const orgModal = document.getElementById('org-modal');
+const orgStats = document.getElementById('org-stats');
+const orgFolders = document.getElementById('org-folders');
+const orgFeedback = document.getElementById('org-feedback');
+const orgUndoBtn = document.getElementById('org-undo');
+const orgApplyBtn = document.getElementById('org-apply');
+let currentPlan = null;
+
+function showFeedback(message) {
+  orgFeedback.textContent = message;
+  orgFeedback.classList.remove('hidden');
+}
+
+async function readJson(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(await response.text() || 'Не удалось получить ответ');
+  return response.json();
+}
+
+async function openOrganizeModal() {
+  orgModal.classList.remove('hidden');
+  orgFeedback.classList.add('hidden');
+  await refreshPlan();
+}
+
+async function refreshPlan() {
+  currentPlan = null;
+  orgApplyBtn.disabled = true;
+  orgUndoBtn.classList.add('hidden');
+  orgStats.textContent = '';
+  orgFolders.textContent = 'Строим план раскладки…';
+  let plan;
+  try {
+    plan = await readJson('/api/organize/plan');
+  } catch (error) {
+    orgFolders.textContent = error.message;
+    return;
+  }
+  currentPlan = plan;
+  orgApplyBtn.disabled = !plan.total_files;
+
+  orgStats.innerHTML = `
+    <div class="org-stat"><span>Всего файлов</span><strong>${plan.total_files.toLocaleString('ru-RU')}</strong></div>
+    <div class="org-stat"><span>Смысловых папок</span><strong>${plan.folders.filter((f) => !f.is_dup_bucket).length}</strong></div>
+    <div class="org-stat"><span>Дубликаты в карантин</span><strong>${plan.dup_files.toLocaleString('ru-RU')} · ${fmtBytes(plan.dup_wasted_bytes)}</strong></div>
+  `;
+
+  if (plan.legacy_journal) {
+    const note = document.createElement('p');
+    note.textContent = 'Рядом с индексом есть прежний undo.json. Для старых операций сверьте указанные в нём пути вручную.';
+    orgStats.appendChild(note);
+  }
+
+  orgUndoBtn.classList.toggle('hidden', !plan.can_undo);
+
+  orgFolders.innerHTML = plan.folders.map((f) => {
+    const samples = f.sample_items.slice(0, 5).map((s) =>
+      `<div>${escapeHtml(s.from_rel)}<span class="arrow">→</span><strong>${escapeHtml(s.to_rel)}</strong></div>`
+    ).join('');
+    const more = f.count > 5 ? `<div style="opacity:0.7">… и ещё ${(f.count - 5).toLocaleString('ru-RU')} файлов</div>` : '';
+    return `<div class="org-folder-card ${f.is_dup_bucket ? 'dup' : ''}">
+      <div class="org-folder-head">
+        <label class="org-folder-left">
+          <input type="checkbox" class="org-check" value="${escapeHtml(f.folder_name)}" checked />
+          <strong>${escapeHtml(f.folder_name)}</strong>
+        </label>
+        <span class="org-folder-meta">${f.count.toLocaleString('ru-RU')} файлов · ${fmtBytes(f.total_size)}</span>
+      </div>
+      <div class="org-samples">${samples}${more}</div>
+    </div>`;
+  }).join('');
+}
+
+document.getElementById('organize-open').addEventListener('click', openOrganizeModal);
+document.getElementById('org-close').addEventListener('click', () => orgModal.classList.add('hidden'));
+document.getElementById('org-cancel').addEventListener('click', () => orgModal.classList.add('hidden'));
+
+orgApplyBtn.addEventListener('click', async () => {
+  if (!currentPlan) return;
+  const checked = Array.from(orgFolders.querySelectorAll('.org-check:checked')).map((c) => c.value);
+  if (!checked.length) return;
+  const mode = document.querySelector('input[name="org-mode"]:checked')?.value || 'copy';
+
+  orgApplyBtn.disabled = true;
+  orgApplyBtn.textContent = 'Применяем…';
+  try {
+    const data = await readJson('/api/organize/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        revision: currentPlan.revision,
+        mode,
+        target_root: currentPlan.default_target_root,
+        include_folders: checked,
+      }),
+    });
+    showFeedback(`${data.mode === 'move' ? 'Перемещено' : 'Скопировано'} файлов: ${data.applied}. Пропущено: ${data.skipped}. Ошибок: ${data.errors}.`);
+  } catch (error) {
+    showFeedback(error.message);
+  } finally {
+    await refreshPlan();
+    orgApplyBtn.textContent = 'Применить выбранные папки';
+  }
+});
+
+orgUndoBtn.addEventListener('click', async () => {
+  orgUndoBtn.disabled = true;
+  try {
+    if (!currentPlan) return;
+    const data = await readJson('/api/organize/undo', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({revision: currentPlan.revision}),
+    });
+    showFeedback(`Отменено: ${data.restored}.` + (data.errors
+      ? ` Требуют проверки: ${data.errors}. Записи сохранены для повторной отмены. ${data.conflicts.slice(0, 3).join('; ')}` : ''));
+  } catch (error) {
+    showFeedback(error.message);
+  } finally {
+    await refreshPlan();
+    orgUndoBtn.disabled = false;
+  }
+});
+
+if (els.groupSelect) {
+  els.groupSelect.value = state.groupBy;
+  els.groupSelect.addEventListener('change', (e) => {
+    state.groupBy = e.target.value;
+    renderTable(state.hits);
+  });
+}
+
+if (els.verToggle) {
+  els.verToggle.addEventListener('click', () => {
+    state.onlyVersions = !state.onlyVersions;
+    els.verToggle.classList.toggle('active', state.onlyVersions);
+    renderTable(state.hits);
+  });
+}
+
+// Live 4-stage Indexing Pipeline Panel
+const indexPanel = document.getElementById('index-panel');
+const indexSummary = document.getElementById('index-summary');
+let userToggledIndexPanel = false;
+
+function fmtSec(ms) {
+  if (!ms) return '';
+  return ms < 1000 ? `${ms} мс` : `${(ms / 1000).toFixed(1)} с`;
+}
+
+function setStage(idPrefix, pct, label, statusClass) {
+  const card = document.getElementById(`stage-${idPrefix}`);
+  const val = document.getElementById(`stage-${idPrefix}-val`);
+  const fill = document.getElementById(`stage-${idPrefix}-fill`);
+  if (!card || !val || !fill) return;
+  card.className = `stage-card ${statusClass}`;
+  val.textContent = label;
+  fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+}
+
+function renderIndexPanel(st) {
+  if (!indexPanel) return;
+  const isRunning = st.phase !== 'ready' && st.phase !== 'error';
+  if (!userToggledIndexPanel) {
+    indexPanel.classList.toggle('hidden', !isRunning);
+  }
+
+  const sizeStr = fmtBytes(st.total_size || 0);
+  const vecStr = st.vec_bytes ? ` · нейро-индекс int8: ${fmtBytes(st.vec_bytes)}` : '';
+  indexSummary.textContent = `${st.root} · ${(st.total_files || 0).toLocaleString('ru-RU')} файлов (${sizeStr})${vecStr}`;
+
+  // 1. Scan
+  const scanDone = st.phase !== 'scanning' && st.total_files > 0;
+  setStage(
+    'scan',
+    scanDone ? 100 : 25,
+    scanDone ? `${st.total_files.toLocaleString('ru-RU')} · ${fmtSec(st.scan_ms)}` : 'Обход…',
+    scanDone ? 'done' : 'active'
+  );
+
+  // 2. Text & CAD
+  const tTot = st.text_total || 0;
+  const tDone = st.text_extracted || 0;
+  const tPct = tTot > 0 ? Math.round((tDone / tTot) * 100) : (scanDone ? 100 : 0);
+  const tState = st.phase === 'extracting' ? 'active' : (tDone >= tTot && scanDone ? 'done' : '');
+  setStage(
+    'text',
+    tPct,
+    tTot > 0 ? `${tDone.toLocaleString('ru-RU')} / ${tTot.toLocaleString('ru-RU')}${tState === 'done' && st.extract_ms ? ' · ' + fmtSec(st.extract_ms) : ''}` : 'Нет файлов',
+    tState
+  );
+
+  // 3. OCR
+  const oTot = st.ocr_total || 0;
+  const oDone = st.ocr_done || 0;
+  const oPct = oTot > 0 ? Math.round((oDone / oTot) * 100) : (tState === 'done' ? 100 : 0);
+  const oState = st.phase === 'ocr' ? 'active' : (oDone >= oTot && tState === 'done' ? 'done' : '');
+  setStage(
+    'ocr',
+    oPct,
+    oTot > 0 ? `${oDone.toLocaleString('ru-RU')} / ${oTot.toLocaleString('ru-RU')}${oState === 'done' && st.ocr_ms ? ' · ' + fmtSec(st.ocr_ms) : ''}` : 'Нет изображений',
+    oState
+  );
+
+  // 4. Neural int8
+  const nTot = st.neural_total || st.total_files || 0;
+  const nDone = st.neural_done || 0;
+  const nPct = nTot > 0 ? Math.round((nDone / nTot) * 100) : 0;
+  const nState = st.phase === 'embedding' ? 'active' : (st.phase === 'ready' && nDone > 0 ? 'done' : '');
+  setStage(
+    'neural',
+    nPct,
+    nTot > 0 ? `${nDone.toLocaleString('ru-RU')} / ${nTot.toLocaleString('ru-RU')}${st.vec_bytes ? ' · ' + fmtBytes(st.vec_bytes) : ''}` : 'Ожидание',
+    nState
+  );
+}
+
+els.statusPill.addEventListener('click', () => {
+  userToggledIndexPanel = true;
+  indexPanel.classList.toggle('hidden');
+});
+document.getElementById('index-hide')?.addEventListener('click', () => {
+  userToggledIndexPanel = true;
+  indexPanel.classList.add('hidden');
+});
+document.getElementById('index-reindex')?.addEventListener('click', async () => {
+  userToggledIndexPanel = false;
+  indexPanel.classList.remove('hidden');
+  state.forestLoaded = false;
+  lastPhase = '';
+  await fetch('/api/reindex', { method: 'POST' });
+  pollStatus();
+});
+
+// Table column sorting & size/date filters
+document.querySelectorAll('.results-table thead th.sortable').forEach((th) => {
+  th.addEventListener('click', () => {
+    const col = th.dataset.sort;
+    if (state.sortBy === col) {
+      state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+    } else {
+      state.sortBy = col;
+      state.sortDir = (col === 'name' || col === 'grove') ? 'asc' : 'desc';
+    }
+    document.querySelectorAll('.results-table thead th.sortable').forEach((el) => {
+      const isCur = el.dataset.sort === state.sortBy;
+      el.classList.toggle('active-sort', isCur);
+      const ind = el.querySelector('.sort-ind');
+      if (ind) ind.textContent = isCur ? (state.sortDir === 'asc' ? '▲' : '▼') : '';
+    });
+    renderTable(state.hits);
+  });
+});
+
+if (els.sizeFilter) {
+  els.sizeFilter.addEventListener('change', (e) => {
+    state.minSize = Number(e.target.value) || 0;
+    renderTable(state.hits);
+  });
+}
+
+if (els.dateFilter) {
+  els.dateFilter.addEventListener('change', (e) => {
+    state.dateFilter = e.target.value || 'all';
+    renderTable(state.hits);
+  });
+}
+
+// Folder & Subfolder Tree Sidebar + "+ Папка" modal prompt
+const folderTreeEl = document.getElementById('folder-tree');
+const sidebarClearBtn = document.getElementById('sidebar-clear');
+
+function renderFolderTree() {
+  if (!folderTreeEl) return;
+  const groves = state.forest?.groves || [];
+  // Collect subfolders from currently loaded hits
+  const subCounts = new Map();
+  for (const h of state.hits || []) {
+    const dir = dirFromRelPath(h.rel_path, h.grove);
+    if (dir && dir !== h.grove && dir.includes('/')) {
+      const key = dir;
+      subCounts.set(key, (subCounts.get(key) || 0) + 1);
+    }
+  }
+
+  const out = [];
+  const allAct = !state.grove && !state.subfolder ? 'active' : '';
+  out.push(`<button class="ft-node ${allAct}" data-grove="" data-sub=""><span class="ft-name">Все папки</span><span class="ft-cnt">${(state.forest?.trees?.length || 0).toLocaleString('ru-RU')}</span></button>`);
+
+  for (const g of groves) {
+    const gAct = state.grove === g.label && !state.subfolder ? 'active' : '';
+    out.push(`<button class="ft-node ${gAct}" data-grove="${escapeHtml(g.label)}" data-sub="" title="${escapeHtml(g.label)}"><span class="ft-name">${escapeHtml(g.label)}</span><span class="ft-cnt">${g.count.toLocaleString('ru-RU')}</span></button>`);
+
+    // Show nested subfolders under the active grove (or top subfolders)
+    if (state.grove === g.label || groves.length <= 6) {
+      const subs = Array.from(subCounts.entries())
+        .filter(([p]) => p.startsWith(g.label + '/'))
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 18);
+      for (const [subPath, cnt] of subs) {
+        const shortSub = subPath.slice(g.label.length + 1);
+        const sAct = state.subfolder === subPath ? 'active' : '';
+        out.push(`<button class="ft-node sub ${sAct}" data-grove="${escapeHtml(g.label)}" data-sub="${escapeHtml(subPath)}" title="${escapeHtml(subPath)}"><span class="ft-name">↳ ${escapeHtml(shortSub)}</span><span class="ft-cnt">${cnt}</span></button>`);
+      }
+    }
+  }
+
+  folderTreeEl.innerHTML = out.join('');
+  if (sidebarClearBtn) {
+    sidebarClearBtn.classList.toggle('hidden', !state.grove && !state.subfolder);
+  }
+}
+
+if (folderTreeEl) {
+  folderTreeEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('button.ft-node');
+    if (!btn) return;
+    state.grove = btn.dataset.grove || '';
+    state.subfolder = btn.dataset.sub || '';
+    els.groveSelect.value = state.grove;
+    runSearch().then(renderFolderTree);
+  });
+}
+
+if (sidebarClearBtn) {
+  sidebarClearBtn.addEventListener('click', () => {
+    state.grove = '';
+    state.subfolder = '';
+    els.groveSelect.value = '';
+    runSearch().then(renderFolderTree);
+  });
+}
+
+document.getElementById('add-folder-btn')?.addEventListener('click', async () => {
+  const cur = els.rootSelect.value || '';
+  const entered = window.prompt('Укажите путь к папке на диске (Windows / macOS / Linux):', cur);
+  if (!entered || !entered.trim()) return;
+  const path = entered.trim();
+  const res = await fetch('/api/switch-root', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) {
+    window.alert('Папка не найдена или недоступна: ' + path);
+    return;
+  }
+  state.forestLoaded = false;
+  state.grove = '';
+  state.subfolder = '';
+  state.species = '';
+  lastPhase = '';
+  userToggledIndexPanel = false;
+  indexPanel?.classList.remove('hidden');
+  pollStatus();
+});
+
+// Hook folder tree refresh after search/forest load
+const _origRenderTable = renderTable;
+renderTable = function wrappedRenderTable(hits) {
+  _origRenderTable(hits);
+  renderFolderTree();
+};
+
+// Semantic Topics ("Темы и смыслы") filter + Smart Search Suggestion Chips
+const topicListEl = document.getElementById('topic-list');
+const topicClearBtn = document.getElementById('topic-clear');
+const searchHintsEl = document.getElementById('search-hints');
+
+function renderTopicsAndHints() {
+  const sgroves = state.forest?.semantic_groves || [];
+  if (topicListEl) {
+    if (!sgroves.length) {
+      topicListEl.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--forest-muted)">Темы появятся после индексации…</div>';
+    } else {
+      topicListEl.innerHTML = sgroves.map((g) => {
+        const act = state.topic === g.label ? 'active' : '';
+        return `<button class="ft-node topic ${act}" data-topic="${escapeHtml(g.label)}" title="Фильтр по теме: ${escapeHtml(g.label)}"><span class="ft-name">✦ ${escapeHtml(g.label)}</span><span class="ft-cnt">${g.count.toLocaleString('ru-RU')}</span></button>`;
+      }).join('');
+    }
+    topicClearBtn?.classList.toggle('hidden', !state.topic);
+  }
+
+  if (searchHintsEl) {
+    const words = [];
+    for (const g of sgroves.slice(0, 6)) {
+      for (const part of g.label.split(' · ')) {
+        const clean = part.trim();
+        if (clean.length >= 3 && !words.includes(clean)) words.push(clean);
+      }
+    }
+    const defaults = ['ЭЦП', 'план', 'договор', 'смета', 'схема'];
+    for (const w of defaults) {
+      if (words.length < 9 && !words.includes(w)) words.push(w);
+    }
+    searchHintsEl.innerHTML = `<span>Подсказки:</span>` + words.slice(0, 9).map((w) =>
+      `<button type="button" class="hint-chip" data-hint="${escapeHtml(w)}">${escapeHtml(w)}</button>`
+    ).join('');
+  }
+}
+
+function syncTopicVisualFilter() {
+  const filtered = applyTableFiltersAndSort(state.hits);
+  const isFiltered = Boolean(
+    state.query.trim() || state.species || state.grove || state.subfolder || state.topic || state.onlyDups || state.onlyVersions || state.minSize > 0 || state.dateFilter !== 'all'
+  );
+  thicket.setSearchHits(filtered, isFiltered);
+  fpv.setSearchHits(filtered, isFiltered);
+}
+
+if (topicListEl) {
+  topicListEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-topic]');
+    if (!btn) return;
+    const t = btn.dataset.topic || '';
+    state.topic = state.topic === t ? '' : t;
+    renderTable(state.hits);
+    syncTopicVisualFilter();
+    renderTopicsAndHints();
+  });
+}
+
+if (topicClearBtn) {
+  topicClearBtn.addEventListener('click', () => {
+    state.topic = '';
+    renderTable(state.hits);
+    syncTopicVisualFilter();
+    renderTopicsAndHints();
+  });
+}
+
+if (searchHintsEl) {
+  searchHintsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-hint]');
+    if (!btn) return;
+    state.query = btn.dataset.hint;
+    els.searchInput.value = state.query;
+    runSearch();
+  });
+}
+
+const _prevRenderTableForTopics = renderTable;
+renderTable = function wrappedWithTopics(hits) {
+  _prevRenderTableForTopics(hits);
+  renderTopicsAndHints();
+  syncTopicVisualFilter();
+};

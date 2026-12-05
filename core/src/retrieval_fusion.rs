@@ -8,9 +8,33 @@ pub fn ranks(r: &Value) -> Result<Value> {
         .as_f64()
         .filter(|v| v.is_finite() && *v > 0.)
         .ok_or("RRF_CONSTANT_INVALID")?;
+    let weights: Option<Vec<f64>> = match r.get("channel_weights") {
+        Some(Value::Array(arr)) => {
+            let mut w = Vec::with_capacity(arr.len());
+            for item in arr {
+                w.push(
+                    item.as_f64()
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .ok_or("RRF_REQUEST_INVALID")?,
+                );
+            }
+            Some(w)
+        }
+        Some(Value::Null) | None => None,
+        _ => return Err("RRF_REQUEST_INVALID"),
+    };
     let mut positions = HashMap::new();
     let mut rows = Vec::<(Value, f64)>::new();
-    for channel in r["channels"].as_array().ok_or("RRF_REQUEST_INVALID")? {
+    for (ch_idx, channel) in r["channels"]
+        .as_array()
+        .ok_or("RRF_REQUEST_INVALID")?
+        .iter()
+        .enumerate()
+    {
+        let ch_weight = weights
+            .as_ref()
+            .and_then(|w| w.get(ch_idx).copied())
+            .unwrap_or(1.0);
         for (rank, id) in channel
             .as_array()
             .ok_or("RRF_REQUEST_INVALID")?
@@ -25,7 +49,7 @@ pub fn ranks(r: &Value) -> Result<Value> {
                 rows.push((id.clone(), 0.));
                 rows.len() - 1
             });
-            rows[index].1 += 1. / (constant + rank as f64);
+            rows[index].1 += ch_weight / (constant + rank as f64);
         }
     }
     rows.sort_by(|a, b| b.1.total_cmp(&a.1)); // Stable ties retain first channel's encounter order.

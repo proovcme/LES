@@ -131,6 +131,8 @@ fn visuals_complete(payload: &Value) -> bool {
 fn query_text(settings: &Settings, query: &str) -> Result<String> {
     match settings.get("RAG_QUERY_EMBEDDING_MODE","raw-v1") {
         "raw-v1"=>Ok(query.into()),
+        "e5-retrieval-v1"=>Ok(format!("query: {query}")),
+        "bge-retrieval-v1"=>Ok(format!("Represent this sentence for searching relevant passages: {query}")),
         // The same explicit asymmetric contract as the legacy adapter. It changes
         // only query embeddings; indexed document vectors are never rewritten.
         "qwen-retrieval-v1" if settings.get("LES_EMBED_PROFILE","legacy")=="qwen"=>Ok(format!("Instruct: Given a search query, retrieve relevant passages from the selected corpus\nQuery: {query}")),
@@ -523,10 +525,35 @@ async fn search_view(
             pinned_revision(&args, &result["revision"])?;
             let raw_points = result["points"].as_array().ok_or("INDEX_READ_INVALID")?;
             control.snapshot("retrieval",query,raw_points);
-            // Keep navigation in ranked order across pages, including matches
-            // from the same file.
+            // Keep navigation in ranked order across pages, ensuring per-document diversity
+            // across multi-file searches so one large document never starves other matching files.
             let ranked = reading_units(raw_points);
             let ranked = if indexed { spread_dwg_labels(ranked) } else { ranked };
+            let doc_diversity = policy["document_diversity_k"]
+                .as_u64()
+                .unwrap_or(2)
+                .clamp(1, 8) as usize;
+            let ranked = if files.len() != 1 {
+                let mut primary = Vec::with_capacity(ranked.len());
+                let mut overflow = Vec::new();
+                let mut per_doc: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for pt in ranked {
+                    let key = json!([pt["payload"]["dataset_id"], pt["payload"]["file_name"]])
+                        .to_string();
+                    let count = per_doc.entry(key).or_insert(0);
+                    if *count < doc_diversity {
+                        *count += 1;
+                        primary.push(pt);
+                    } else {
+                        overflow.push(pt);
+                    }
+                }
+                primary.extend(overflow);
+                primary
+            } else {
+                ranked
+            };
             let pdf_focus = automatic_pdf && raw_points.iter().any(|p| super::pdf_focus::is_pdf(&p["payload"]));
             let navigation = navigation && !pdf_focus;
             let points: Vec<Value> = if pdf_focus {

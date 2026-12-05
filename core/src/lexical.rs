@@ -141,9 +141,20 @@ pub fn prepare(request: &Value) -> Result<Value, &'static str> {
     let mut total = 0;
     for row in words {
         let normalized = if raw {
-            Some(crate::unicode::lexical(
-                row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?,
-            ))
+            Some(
+                crate::unicode::lexical(row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?)
+                    .replace(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'], "-"),
+            )
+        } else {
+            None
+        };
+        let normalized_input = if normalized_texts && normalized.is_none() {
+            let s = row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?;
+            if s.contains(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}']) {
+                Some(s.replace(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'], "-"))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -152,6 +163,7 @@ pub fn prepare(request: &Value) -> Result<Value, &'static str> {
                 .find_iter(
                     normalized
                         .as_deref()
+                        .or(normalized_input.as_deref())
                         .unwrap_or(row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?),
                 )
                 .map(|item| item.as_str())
@@ -175,6 +187,22 @@ pub fn prepare(request: &Value) -> Result<Value, &'static str> {
                     .entry(analyzed(word, tokenizer).into_owned())
                     .or_default() += 1;
                 length += 1;
+                // Emit alphabetic sub-parts (len >= 4) of hyphenated word compounds (e.g. IP-видеокамера -> видеокамер)
+                // without splitting alphanumeric model/cable codes like AXIS-P1375, ПВ-1, or АБ-17.
+                if tokenizer == SNOWBALL
+                    && word.contains('-')
+                    && !word.chars().any(|c| c.is_ascii_digit())
+                {
+                    for part in word.split('-') {
+                        if part.chars().count() >= 4
+                            && part.chars().all(|c| c.is_alphabetic())
+                            && !stops.contains(part)
+                        {
+                            let stemmed = analyzed(part, tokenizer).into_owned();
+                            counts.entry(stemmed).or_insert(1);
+                        }
+                    }
+                }
             }
         }
         documents.push(json!({"terms": counts, "length": length}));

@@ -250,11 +250,15 @@ fn search(r: &Value) -> Result<Value> {
         return Ok(json!({"hits":[]}));
     }
     sql(tx.execute_batch("CREATE TEMP TABLE query_terms(term TEXT PRIMARY KEY,idf REAL)"))?;
+    let mut raw_query_terms: Vec<String> = Vec::new();
     for term in r["terms"]
         .as_array()
         .ok_or("INDEX_SPARSE_REQUEST_INVALID")?
     {
         let term = term.as_str().ok_or("INDEX_SPARSE_REQUEST_INVALID")?;
+        if term.chars().count() >= 3 {
+            raw_query_terms.push(term.to_lowercase());
+        }
         let df: Option<i64> = sql(tx
             .query_row("SELECT df FROM frequencies WHERE term=?", [term], |row| {
                 row.get(0)
@@ -270,6 +274,26 @@ fn search(r: &Value) -> Result<Value> {
                 "INSERT OR IGNORE INTO query_terms VALUES (?,?)",
                 params![term, idf],
             ))?;
+        } else if term.chars().count() >= 4 {
+            // Prefix expansion for partial words, inflected stems, and technical codes
+            let prefix_pat = format!("{}%", term.replace('%', "").replace('_', ""));
+            let mut p_stmt = sql(tx.prepare_cached(
+                "SELECT term, df FROM frequencies WHERE term LIKE ? AND df > 0 ORDER BY df ASC LIMIT 16",
+            ))?;
+            let matches = sql(sql(p_stmt.query_map([prefix_pat], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }))?
+            .collect::<rusqlite::Result<Vec<_>>>())?;
+            for (m_term, m_df) in matches {
+                let df_f = m_df as f64;
+                let idf = ((n - df_f + 0.5) / (df_f + 0.5)).ln_1p() * 0.82;
+                if idf.is_finite() {
+                    sql(tx.execute(
+                        "INSERT OR IGNORE INTO query_terms VALUES (?,?)",
+                        params![m_term, idf],
+                    ))?;
+                }
+            }
         }
     }
     let mut clauses = Vec::new();
@@ -315,8 +339,22 @@ fn search(r: &Value) -> Result<Value> {
     } else {
         clauses.join(" AND ")
     };
+    // Filename/path match boost: documents whose filename matches query terms rise cleanly in BM25
+    let mut file_boost_expr = String::from("0.0");
+    let mut file_boost_args: Vec<rusqlite::types::Value> = Vec::new();
+    for qt in raw_query_terms.iter().take(6) {
+        file_boost_expr.push_str(" + (CASE WHEN instr(lower(d.file), ?) > 0 THEN 2.2 ELSE 0.0 END)");
+        file_boost_args.push(qt.clone().into());
+    }
+    let avg_len_val: rusqlite::types::Value = (if length == 0. { 1. } else { length / n }).into();
+    let mut full_args: Vec<rusqlite::types::Value> = Vec::new();
+    full_args.push(avg_len_val);
+    full_args.extend(file_boost_args);
+    // Skip the first element of `args` (which was avg_len) and append filter/limit args
+    full_args.extend(args.into_iter().skip(1));
+
     let scored = format!(
-        "SELECT d.id,d.dataset,d.file,SUM(q.idf*p.tf*2.2/(p.tf+1.2*(.25+.75*d.length/?))) AS score FROM query_terms q CROSS JOIN postings p ON p.term=q.term JOIN docs d ON d.id=p.doc WHERE {clause} GROUP BY d.id"
+        "SELECT d.id,d.dataset,d.file,(SUM(q.idf*p.tf*2.2/(p.tf+1.2*(.25+.75*d.length/?))) + ({file_boost_expr})) AS score FROM query_terms q CROSS JOIN postings p ON p.term=q.term JOIN docs d ON d.id=p.doc WHERE {clause} GROUP BY d.id"
     );
     let query = if group_size.is_some() {
         format!(
@@ -324,12 +362,12 @@ fn search(r: &Value) -> Result<Value> {
         )
     } else {
         format!(
-            "SELECT d.id,SUM(q.idf*p.tf*2.2/(p.tf+1.2*(.25+.75*d.length/?))) AS score FROM query_terms q CROSS JOIN postings p ON p.term=q.term JOIN docs d ON d.id=p.doc WHERE {clause} GROUP BY d.id ORDER BY score DESC,d.id LIMIT ?"
+            "SELECT d.id,(SUM(q.idf*p.tf*2.2/(p.tf+1.2*(.25+.75*d.length/?))) + ({file_boost_expr})) AS score FROM query_terms q CROSS JOIN postings p ON p.term=q.term JOIN docs d ON d.id=p.doc WHERE {clause} GROUP BY d.id ORDER BY score DESC,d.id LIMIT ?"
         )
     };
     let mut statement = sql(tx.prepare(&query))?;
     let hits = sql(sql(
-        statement.query_map(rusqlite::params_from_iter(args), |row| {
+        statement.query_map(rusqlite::params_from_iter(full_args), |row| {
             Ok(json!([row.get::<_, String>(0)?, row.get::<_, f64>(1)?]))
         }),
     )?
