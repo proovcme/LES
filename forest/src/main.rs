@@ -3,6 +3,7 @@ mod db;
 mod engineering;
 mod indexer;
 mod journal;
+mod llm;
 mod model;
 mod neural;
 mod organizer;
@@ -14,6 +15,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::api::AppState;
+use crate::llm::LocalLlm;
 use crate::model::IndexProgress;
 use crate::neural::NeuralEmbedder;
 use crate::semantic::{NeuralIndex, VectorIndex};
@@ -92,6 +94,7 @@ async fn main() {
     let vectors = Arc::new(RwLock::new(VectorIndex::new()));
     let neural = Arc::new(RwLock::new(NeuralIndex::new()));
     let embedder = Arc::new(NeuralEmbedder::new());
+    let llm = Arc::new(LocalLlm::new());
     let generation = Arc::new(AtomicU64::new(seed));
     let progress = Arc::new(RwLock::new(IndexProgress {
         started_generation: None,
@@ -124,6 +127,7 @@ async fn main() {
         vectors,
         neural,
         embedder,
+        llm,
         progress,
         generation,
         index_worker: Arc::new(Mutex::new(())),

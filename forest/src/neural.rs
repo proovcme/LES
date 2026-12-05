@@ -11,6 +11,7 @@ struct WorkerHandle {
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    dim: usize,
 }
 
 pub struct NeuralEmbedder {
@@ -33,6 +34,7 @@ struct PassagesReq<'a> {
 #[derive(Deserialize)]
 struct ReadyResp {
     ready: Option<bool>,
+    dim: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +89,7 @@ impl NeuralEmbedder {
             _child: child,
             stdin,
             stdout,
+            dim: NEURAL_DIM,
         };
 
         let mut ready_line = String::new();
@@ -97,6 +100,11 @@ impl NeuralEmbedder {
         if parsed.ready != Some(true) {
             return None;
         }
+        if let Some(d) = parsed.dim {
+            if d >= 64 && d <= 4096 {
+                handle.dim = d;
+            }
+        }
         *guard = Some(handle);
         guard.as_mut()
     }
@@ -105,6 +113,7 @@ impl NeuralEmbedder {
         let script = self.script_path.as_ref()?;
         let mut guard = self.worker.lock().ok()?;
         let handle = Self::ensure_started(&mut guard, script)?;
+        let expected_dim = handle.dim;
         let req = serde_json::to_string(&QueryReq {
             mode: "query",
             text: query,
@@ -119,13 +128,14 @@ impl NeuralEmbedder {
             return None;
         }
         let resp: QueryResp = serde_json::from_str(&line).ok()?;
-        resp.vector.filter(|v| v.len() == NEURAL_DIM)
+        resp.vector.filter(|v| v.len() == expected_dim)
     }
 
     pub fn embed_passages(&self, texts: &[String]) -> Option<Vec<Vec<i8>>> {
         let script = self.script_path.as_ref()?;
         let mut guard = self.worker.lock().ok()?;
         let handle = Self::ensure_started(&mut guard, script)?;
+        let expected_dim = handle.dim;
         let req = serde_json::to_string(&PassagesReq {
             mode: "passages",
             texts,
@@ -140,7 +150,8 @@ impl NeuralEmbedder {
             return None;
         }
         let resp: PassagesResp = serde_json::from_str(&line).ok()?;
-        resp.vectors.filter(|vs| vs.len() == texts.len() && vs.iter().all(|v| v.len() == NEURAL_DIM))
+        resp.vectors
+            .filter(|vs| vs.len() == texts.len() && vs.iter().all(|v| v.len() == expected_dim))
     }
 }
 

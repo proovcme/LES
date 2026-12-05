@@ -13,9 +13,10 @@ use serde::Deserialize;
 
 use crate::db;
 use crate::indexer;
+use crate::journal;
+use crate::llm::LocalLlm;
 use crate::model::{ForestPayload, IndexProgress};
 use crate::neural::NeuralEmbedder;
-use crate::journal;
 use crate::organizer::{self, ApplyRequest, ApplyResult, OrganizePlan};
 use crate::semantic::{NeuralIndex, VectorIndex};
 
@@ -26,6 +27,7 @@ pub struct AppState {
     pub vectors: Arc<RwLock<VectorIndex>>,
     pub neural: Arc<RwLock<NeuralIndex>>,
     pub embedder: Arc<NeuralEmbedder>,
+    pub llm: Arc<LocalLlm>,
     pub progress: Arc<RwLock<IndexProgress>>,
     pub generation: Arc<AtomicU64>,
 }
@@ -62,6 +64,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/file/{id}/raw", get(api_file_raw))
         .route("/api/file/{id}/reveal", post(api_file_reveal))
         .route("/api/file/{id}/open", post(api_file_open))
+        .route("/api/file/{id}/summarize", post(api_file_summarize))
         .route("/api/switch-root", post(api_switch_root))
         .route("/api/reindex", post(api_reindex))
         .route("/api/organize/plan", get(api_organize_plan))
@@ -304,12 +307,52 @@ async fn api_file_open(
     StatusCode::OK
 }
 
+async fn api_file_summarize(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.llm.is_available() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Локальная LLM недоступна".to_string(),
+        ));
+    }
+    let meta = {
+        let conn = state.db.lock().unwrap();
+        db::load_file_for_summary(&conn, id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    let Some((name, rel_path, ext, text)) = meta else {
+        return Err((StatusCode::NOT_FOUND, "Файл не найден".to_string()));
+    };
+    let llm = state.llm.clone();
+    let generated = tokio::task::spawn_blocking(move || llm.summarize(&name, &rel_path, &ext, &text))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some(summary) = generated else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Не удалось сгенерировать саммари локальной моделью".to_string(),
+        ));
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::update_file_summary(&conn, id, &summary);
+    }
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "summary": summary,
+        "source": "llm"
+    })))
+}
+
 pub fn spawn_reindex(state: &Arc<AppState>, root: PathBuf) {
     let next_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let db_conn = state.db.clone();
     let vectors = state.vectors.clone();
     let neural = state.neural.clone();
     let embedder = state.embedder.clone();
+    let llm = state.llm.clone();
     let progress = state.progress.clone();
     let generation = state.generation.clone();
     let worker = state.index_worker.clone();
@@ -317,7 +360,7 @@ pub fn spawn_reindex(state: &Arc<AppState>, root: PathBuf) {
         let _only_writer = worker.lock().unwrap();
         if generation.load(Ordering::SeqCst) != next_gen { return; }
         indexer::run_full_index(
-            root, db_conn, vectors, neural, embedder, progress, generation, next_gen,
+            root, db_conn, vectors, neural, embedder, llm, progress, generation, next_gen,
         );
     });
 }

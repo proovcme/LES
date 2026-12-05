@@ -18,6 +18,7 @@ use walkdir::WalkDir;
 
 use crate::db::{self, PendingFile, TextBatchItem};
 use crate::engineering;
+use crate::llm::{ClusterSample, LocalLlm};
 use crate::model::{
     classify_species, is_ocr_image, is_text_extractable, FileRecord, GroveInfo, IndexProgress,
 };
@@ -162,6 +163,7 @@ pub fn run_full_index(
     vectors: Arc<RwLock<VectorIndex>>,
     neural: Arc<RwLock<NeuralIndex>>,
     embedder: Arc<NeuralEmbedder>,
+    llm: Arc<LocalLlm>,
     progress: Arc<RwLock<IndexProgress>>,
     generation: Arc<AtomicU64>,
     my_gen: u64,
@@ -691,7 +693,7 @@ pub fn run_full_index(
             }
             let texts: Vec<String> = batch
                 .iter()
-                .map(|(_, txt, _)| txt.chars().take(320).collect())
+                .map(|(_, txt, _)| txt.chars().take(900).collect())
                 .collect();
             if let Some(vecs) = embedder.embed_passages(&texts) {
                 let pairs: Vec<_> = batch.iter().zip(vecs).map(|((id, _, _), v)| (*id, v)).collect();
@@ -716,14 +718,31 @@ pub fn run_full_index(
         if is_stale() {
             return;
         }
-        // Recompute semantic clearings using the real 384-dim neural vectors!
+        // Recompute semantic clearings using the real neural vectors (e.g. 768-dim E5)!
         let snap = neural.read().unwrap().snapshot_f32();
         if !snap.is_empty() {
             let docs_dyn: Vec<(i64, String, u64, Vec<f32>)> = all_docs
                 .into_iter()
                 .filter_map(|(id, txt, sz)| snap.get(&id).map(|v| (id, txt, sz, v.clone())))
                 .collect();
-            let (coords, sem_groves) = compute_semantic_layout_dyn(&docs_dyn);
+            let (coords, mut sem_groves, cluster_samples) = compute_semantic_layout_dyn(&docs_dyn);
+            if llm.is_available() && !cluster_samples.is_empty() && !is_stale() {
+                let req_clusters: Vec<ClusterSample> = cluster_samples
+                    .into_iter()
+                    .map(|(id, samples)| ClusterSample { id, samples })
+                    .collect();
+                if let Some(labels) = llm.label_topics(&req_clusters) {
+                    for g in &mut sem_groves {
+                        if let Some(nice) = labels.get(&g.id) {
+                            let clean = nice.trim();
+                            if !clean.is_empty() {
+                                g.label = clean.to_string();
+                            }
+                        }
+                    }
+                    eprintln!("[ЛЕС] LLM назвала {} смысловых тем", labels.len());
+                }
+            }
             let mut conn = db_conn.lock().unwrap();
             let _ = db::update_semantic_layout(&mut conn, &coords, &sem_groves);
         }

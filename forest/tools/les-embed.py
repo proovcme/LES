@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """
-LES v2.2 — Native Apple Silicon MLX GPU Neural Embedder (intfloat/multilingual-e5-small, 384-dim, int8 quantized).
-Reads JSON lines from stdin:
-  {"mode": "passages", "texts": ["...", ...]}
-  {"mode": "query", "text": "..."}
-Writes JSON lines to stdout:
-  {"dim": 384, "vectors": [[i8, ...], ...]}  (or {"dim": 384, "vector": [i8, ...]})
-Zero extra pip packages required: uses mlx, tokenizers, huggingface_hub.
+LES Forest — Native Apple Silicon MLX GPU Neural Embedder (int8 quantized).
+Supports XLM-RoBERTa (intfloat/multilingual-e5-base 768-dim, intfloat/multilingual-e5-large 1024-dim)
+and BERT (intfloat/multilingual-e5-small 384-dim).
+Configure model via LES_EMBED_MODEL env var (default: intfloat/multilingual-e5-base).
 """
 
 import json
 import math
+import os
 import sys
 import warnings
 
@@ -22,19 +20,25 @@ from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer
 
 
-class BertEmbeddings(nn.Module):
+class TransformerEmbeddings(nn.Module):
     def __init__(self, cfg):
         super().__init__()
+        self.model_type = cfg.get("model_type", "bert")
+        self.pad_token_id = cfg.get("pad_token_id", 0)
         self.word_embeddings = nn.Embedding(cfg["vocab_size"], cfg["hidden_size"])
         self.position_embeddings = nn.Embedding(cfg["max_position_embeddings"], cfg["hidden_size"])
-        self.token_type_embeddings = nn.Embedding(cfg["type_vocab_size"], cfg["hidden_size"])
+        self.token_type_embeddings = nn.Embedding(cfg.get("type_vocab_size", 2), cfg["hidden_size"])
         self.LayerNorm = nn.LayerNorm(cfg["hidden_size"], eps=cfg.get("layer_norm_eps", 1e-12))
 
-    def __call__(self, input_ids, token_type_ids=None):
-        seq_len = input_ids.shape[1]
-        pos_ids = mx.arange(seq_len)[None, :]
-        if token_type_ids is None:
-            token_type_ids = mx.zeros_like(input_ids)
+    def __call__(self, input_ids, attention_mask):
+        if self.model_type in ("xlm-roberta", "roberta"):
+            # RoBERTa / XLM-R positions start at pad_token_id + 1 for non-pad tokens
+            pos_ids = mx.cumsum(attention_mask, axis=1) * attention_mask + self.pad_token_id
+            pos_ids = mx.minimum(pos_ids, self.position_embeddings.weight.shape[0] - 1)
+        else:
+            seq_len = input_ids.shape[1]
+            pos_ids = mx.arange(seq_len)[None, :]
+        token_type_ids = mx.zeros_like(input_ids)
         x = (
             self.word_embeddings(input_ids)
             + self.position_embeddings(pos_ids)
@@ -43,7 +47,7 @@ class BertEmbeddings(nn.Module):
         return self.LayerNorm(x)
 
 
-class BertSelfAttention(nn.Module):
+class SelfAttention(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.num_heads = cfg["num_attention_heads"]
@@ -62,10 +66,10 @@ class BertSelfAttention(nn.Module):
         return out.transpose(0, 2, 1, 3).reshape(B, L, D)
 
 
-class BertLayer(nn.Module):
+class EncoderLayer(nn.Module):
     def __init__(self, cfg):
         super().__init__()
-        self.attention = BertSelfAttention(cfg)
+        self.attention = SelfAttention(cfg)
         self.attn_out = nn.Linear(cfg["hidden_size"], cfg["hidden_size"])
         self.attn_norm = nn.LayerNorm(cfg["hidden_size"], eps=cfg.get("layer_norm_eps", 1e-12))
         self.inter = nn.Linear(cfg["hidden_size"], cfg["intermediate_size"])
@@ -79,22 +83,19 @@ class BertLayer(nn.Module):
         return self.ff_norm(x + f)
 
 
-class BertEncoder(nn.Module):
+class Encoder(nn.Module):
     def __init__(self, cfg):
         super().__init__()
-        self.embeddings = BertEmbeddings(cfg)
-        self.layers = [BertLayer(cfg) for _ in range(cfg["num_hidden_layers"])]
+        self.embeddings = TransformerEmbeddings(cfg)
+        self.layers = [EncoderLayer(cfg) for _ in range(cfg["num_hidden_layers"])]
 
     def __call__(self, input_ids, attention_mask):
-        # additive mask: 0 for valid, -1e9 for pad
         mask = (1.0 - attention_mask[:, None, None, :].astype(mx.float32)) * -1e9
-        x = self.embeddings(input_ids)
+        x = self.embeddings(input_ids, attention_mask)
         for layer in self.layers:
             x = layer(x, mask)
-        # Mean pooling with attention mask
         m = attention_mask[:, :, None].astype(mx.float32)
         pooled = mx.sum(x * m, axis=1) / mx.maximum(mx.sum(m, axis=1), 1e-9)
-        # L2 normalize
         norm = mx.sqrt(mx.maximum(mx.sum(pooled * pooled, axis=1, keepdims=True), 1e-12))
         return pooled / norm
 
@@ -103,8 +104,9 @@ def map_hf_weights(raw_weights):
     mapped = {}
     for k, v in raw_weights.items():
         name = k
-        if name.startswith("bert."):
-            name = name[5:]
+        for pref in ("bert.", "roberta.", "xlm_roberta."):
+            if name.startswith(pref):
+                name = name[len(pref):]
         if name.startswith("pooler.") or name.startswith("embeddings.position_ids"):
             continue
         name = name.replace("encoder.layer.", "layers.")
@@ -118,7 +120,8 @@ def map_hf_weights(raw_weights):
     return mapped
 
 
-def load_model(repo_id="intfloat/multilingual-e5-small"):
+def load_model():
+    repo_id = os.environ.get("LES_EMBED_MODEL", "intfloat/multilingual-e5-base")
     cfg_path = hf_hub_download(repo_id, "config.json")
     tok_path = hf_hub_download(repo_id, "tokenizer.json")
     weights_path = hf_hub_download(repo_id, "model.safetensors")
@@ -126,19 +129,20 @@ def load_model(repo_id="intfloat/multilingual-e5-small"):
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
+    pad_id = cfg.get("pad_token_id", 1 if cfg.get("model_type") in ("xlm-roberta", "roberta") else 0)
     tokenizer = Tokenizer.from_file(tok_path)
-    tokenizer.enable_truncation(max_length=128)
-    tokenizer.enable_padding(pad_id=cfg.get("pad_token_id", 0), pad_token="<pad>")
+    tokenizer.enable_truncation(max_length=256)
+    tokenizer.enable_padding(pad_id=pad_id, pad_token="<pad>")
 
-    model = BertEncoder(cfg)
+    model = Encoder(cfg)
     raw = mx.load(weights_path)
     mapped = map_hf_weights(raw)
     model.load_weights(list(mapped.items()), strict=False)
     mx.eval(model.parameters())
-    return model, tokenizer, cfg["hidden_size"]
+    return model, tokenizer, cfg["hidden_size"], repo_id
 
 
-def encode_batch(model, tokenizer, texts, batch_size=64):
+def encode_batch(model, tokenizer, texts, batch_size=32):
     all_vecs = []
     for i in range(0, len(texts), batch_size):
         chunk = texts[i : i + batch_size]
@@ -146,7 +150,6 @@ def encode_batch(model, tokenizer, texts, batch_size=64):
         ids = mx.array([e.ids for e in encs], dtype=mx.int32)
         mask = mx.array([e.attention_mask for e in encs], dtype=mx.int32)
         embs = model(ids, mask)
-        # Quantize L2-normalized float32 [-1, 1] -> int8 [-127, 127]
         q = mx.clip(mx.round(embs * 127.0), -127, 127).astype(mx.int8)
         mx.eval(q)
         all_vecs.extend(q.tolist())
@@ -154,8 +157,8 @@ def encode_batch(model, tokenizer, texts, batch_size=64):
 
 
 def main():
-    model, tokenizer, dim = load_model()
-    print(json.dumps({"ready": True, "dim": dim, "model": "intfloat/multilingual-e5-small"}), flush=True)
+    model, tokenizer, dim, repo_id = load_model()
+    print(json.dumps({"ready": True, "dim": dim, "model": repo_id}), flush=True)
 
     for line in sys.stdin:
         line = line.strip()
@@ -171,7 +174,7 @@ def main():
             else:
                 raw_texts = req.get("texts", [])
                 prefixed = ["passage: " + str(t) for t in raw_texts]
-                vecs = encode_batch(model, tokenizer, prefixed, batch_size=64)
+                vecs = encode_batch(model, tokenizer, prefixed, batch_size=32)
                 print(json.dumps({"dim": dim, "vectors": vecs}), flush=True)
         except Exception as e:
             print(json.dumps({"error": str(e)}), flush=True)

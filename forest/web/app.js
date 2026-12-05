@@ -52,6 +52,9 @@ const els = {
   inspName: document.getElementById('insp-name'),
   inspPath: document.getElementById('insp-path'),
   inspMeta: document.getElementById('insp-meta'),
+  inspSummaryBox: document.getElementById('insp-summary-box'),
+  inspSummary: document.getElementById('insp-summary'),
+  inspAiSummary: document.getElementById('insp-ai-summary'),
   inspMedia: document.getElementById('insp-media'),
   inspTextSec: document.getElementById('insp-text-section'),
   inspTextTitle: document.getElementById('insp-text-title'),
@@ -338,6 +341,18 @@ function renderInspector(detail) {
     <div><span>Индекс</span><strong>${statusLabels[f.text_status] || f.text_status}</strong></div>
   `;
 
+  if (f.snippet_preview && f.snippet_preview.trim()) {
+    els.inspSummary.textContent = f.snippet_preview;
+    els.inspSummaryBox.classList.remove('hidden');
+  } else {
+    els.inspSummary.textContent = '';
+    els.inspSummaryBox.classList.add('hidden');
+  }
+  if (els.inspAiSummary) {
+    els.inspAiSummary.disabled = false;
+    els.inspAiSummary.textContent = '✦ AI-саммари';
+  }
+
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(f.ext)) {
     els.inspMedia.innerHTML = `<img src="/api/file/${f.id}/raw" alt="${escapeHtml(f.name)}" loading="lazy" />`;
     els.inspMedia.classList.remove('hidden');
@@ -571,6 +586,39 @@ els.inspReveal.addEventListener('click', () => {
 els.inspOpen.addEventListener('click', () => {
   if (state.selectedId) fetch(`/api/file/${state.selectedId}/open`, { method: 'POST' });
 });
+if (els.inspAiSummary) {
+  els.inspAiSummary.addEventListener('click', async () => {
+    const id = state.selectedId;
+    if (!id) return;
+    els.inspAiSummary.disabled = true;
+    els.inspAiSummary.textContent = '✦ Генерация…';
+    try {
+      const res = await fetch(`/api/file/${id}/summarize`, { method: 'POST' });
+      if (!res.ok) {
+        const msg = await res.text();
+        els.inspSummary.textContent = msg || 'Локальная LLM недоступна';
+        els.inspSummaryBox.classList.remove('hidden');
+        return;
+      }
+      const data = await res.json();
+      if (data.summary) {
+        els.inspSummary.textContent = data.summary;
+        els.inspSummaryBox.classList.remove('hidden');
+        if (state.selectedFile && state.selectedFile.id === id) {
+          state.selectedFile.snippet_preview = data.summary;
+        }
+        const hit = state.hits.find((h) => h.id === id);
+        if (hit) {
+          hit.snippet = data.summary;
+          renderTable(state.hits);
+        }
+      }
+    } finally {
+      els.inspAiSummary.disabled = false;
+      els.inspAiSummary.textContent = '✦ AI-саммари';
+    }
+  });
+}
 els.inspGotoThicket.addEventListener('click', () => {
   if (!state.selectedFile) return;
   switchMode('thicket');

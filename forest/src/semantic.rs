@@ -491,13 +491,13 @@ fn normalize_slice(v: &mut [f32]) {
     }
 }
 
-/// K-Means semantic clearings on arbitrary-dimension neural vectors (e.g. 384-dim multilingual-e5-small).
+/// K-Means semantic clearings on arbitrary-dimension neural vectors (e.g. 768-dim multilingual-e5-base).
 pub fn compute_semantic_layout_dyn(
     docs: &[(i64, String, u64, Vec<f32>)],
-) -> (HashMap<i64, (f64, f64)>, Vec<GroveInfo>) {
+) -> (HashMap<i64, (f64, f64)>, Vec<GroveInfo>, Vec<(String, Vec<String>)>) {
     let n = docs.len();
     if n == 0 {
-        return (HashMap::new(), Vec::new());
+        return (HashMap::new(), Vec::new(), Vec::new());
     }
     let dim = docs[0].3.len();
     let k = ((n as f64 / 220.0).sqrt().round() as usize).clamp(5, 14).min(n);
@@ -661,6 +661,7 @@ pub fn compute_semantic_layout_dyn(
     }
 
     let mut coords: HashMap<i64, (f64, f64)> = HashMap::with_capacity(n);
+    let mut cluster_samples: Vec<(String, Vec<String>)> = Vec::with_capacity(sem_groves.len());
     for (ci, g) in &sem_groves {
         let mut idxs = clusters[*ci].clone();
         let centroid = &centroids[*ci];
@@ -669,6 +670,13 @@ pub fn compute_semantic_layout_dyn(
             let sb = dot_slice(&docs[b].3, centroid);
             sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
         });
+        let samples: Vec<String> = idxs
+            .iter()
+            .take(10)
+            .map(|&di| docs[di].1.chars().take(120).collect())
+            .collect();
+        cluster_samples.push((g.id.clone(), samples));
+
         let count = idxs.len().max(1) as f64;
         for (local_i, &di) in idxs.iter().enumerate() {
             let angle = (local_i as f64) * golden_angle;
@@ -678,5 +686,5 @@ pub fn compute_semantic_layout_dyn(
         }
     }
 
-    (coords, sem_groves.into_iter().map(|(_, g)| g).collect())
+    (coords, sem_groves.into_iter().map(|(_, g)| g).collect(), cluster_samples)
 }

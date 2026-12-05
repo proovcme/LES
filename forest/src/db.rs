@@ -318,7 +318,12 @@ pub fn save_neural_vec_batch(conn: &mut Connection, items: &[(i64, Vec<i8>)]) ->
 
 pub fn load_all_for_semantic_topics(conn: &Connection) -> Result<Vec<(i64, String, u64)>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name || ' ' || grove || ' ' || snippet_preview, size FROM files ORDER BY id ASC",
+        "SELECT f.id,
+                f.name || ' ' || f.grove || ' ' || f.snippet_preview || ' ' || COALESCE(substr(fts.content, 1, 700), ''),
+                f.size
+         FROM files f
+         LEFT JOIN files_fts fts ON fts.rowid = f.id
+         ORDER BY f.id ASC",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64))
@@ -846,4 +851,29 @@ pub fn load_file_path(conn: &Connection, id: i64) -> Result<Option<(String, Stri
     let mut stmt = conn.prepare("SELECT path, ext FROM files WHERE id = ?1")?;
     let mut rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.next().transpose()
+}
+
+pub fn load_file_for_summary(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<(String, String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.name, f.rel_path, f.ext,
+                COALESCE(NULLIF(substr(fts.content, 1, 3500), ''), f.snippet_preview)
+         FROM files f
+         LEFT JOIN files_fts fts ON fts.rowid = f.id
+         WHERE f.id = ?1",
+    )?;
+    let mut rows = stmt.query_map(params![id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    rows.next().transpose()
+}
+
+pub fn update_file_summary(conn: &Connection, id: i64, summary: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE files SET snippet_preview = ?1 WHERE id = ?2",
+        params![summary, id],
+    )?;
+    Ok(())
 }

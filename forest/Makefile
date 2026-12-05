@@ -9,6 +9,6 @@ verify:
 
 test:
 	cargo build --release --locked --offline
-	python3 -m unittest discover -s tests -p 'test_*.py' -v
+	LES_LLM_DISABLE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v
 
 pre-push: verify test
