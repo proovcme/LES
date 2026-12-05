@@ -92,8 +92,8 @@ class Encoder(nn.Module):
         self.layers = [EncoderLayer(cfg) for _ in range(cfg["num_hidden_layers"])]
 
     def __call__(self, input_ids, attention_mask):
-        mask = (1.0 - attention_mask[:, None, None, :].astype(mx.float32)) * -1e9
         x = self.embeddings(input_ids, attention_mask)
+        mask = ((1.0 - attention_mask[:, None, None, :].astype(mx.float32)) * -1e4).astype(x.dtype)
         for layer in self.layers:
             x = layer(x, mask)
         if self.pooling == "cls":
