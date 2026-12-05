@@ -69,7 +69,10 @@ pub fn pick_folder(owner: isize, initial: Option<String>) -> Result<Option<Strin
 }
 
 pub fn command(directory: &Path, root: &Path, state: &Path) -> Result<Command, &'static str> {
-    let executable = directory.join("native/runtime/les-runtime.exe");
+    let executable = directory.join(format!(
+        "native/runtime/les-runtime{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     if !executable.is_file() {
         return Err("В установке отсутствует служба запуска Леса. Восстановите приложение.");
     }
@@ -81,9 +84,14 @@ pub fn command(directory: &Path, root: &Path, state: &Path) -> Result<Command, &
         .arg("--state")
         .arg(state)
         .arg("--qdrant")
-        .arg(directory.join("native/qdrant/qdrant.exe"))
+        .arg(directory.join(format!(
+            "native/qdrant/qdrant{}",
+            std::env::consts::EXE_SUFFIX
+        )))
         .arg("--parent-pipe");
-    if directory.join("native/edge-preview").is_file() {
+    if std::env::args().any(|arg| arg == "--folders-only") {
+        command.arg("--folders-only");
+    } else if directory.join("native/edge-preview").is_file() {
         let storage = state.join("vector-edge");
         if !storage.join("les-vector.sqlite").is_file() {
             return Err("Для запуска с Edge сначала перенесите индекс в отдельное хранилище.");
@@ -101,7 +109,10 @@ mod tests {
     fn default_launch_requires_only_the_native_owner() {
         let root = std::env::temp_dir().join(format!("les-launch-mode-{}", std::process::id()));
         let runtime = root.join("runtime");
-        let executable = root.join("native/runtime/les-runtime.exe");
+        let executable = root.join(format!(
+            "native/runtime/les-runtime{}",
+            std::env::consts::EXE_SUFFIX
+        ));
         assert!(command(&root, &runtime, &root).is_err());
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::write(&executable, b"fixture").unwrap();

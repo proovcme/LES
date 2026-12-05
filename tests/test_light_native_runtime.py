@@ -328,3 +328,16 @@ def test_native_asset_requires_current_source_receipt_and_never_overwrites(tmp_p
     source.write_bytes(b'changed')
     with pytest.raises(ValueError,match='receipt'):builder.stage_asset(tmp_path/'bad',source)
     assert not (tmp_path/'bad').exists()
+
+
+def test_folder_mode_starts_without_vector_service(executable, fixture_root, tmp_path):
+    state = tmp_path / 'local-state'
+    owner = subprocess.Popen([str(executable), '--root', str(fixture_root), '--state', str(state),
+                              '--folders-only', '--parent-pipe'], stdin=subprocess.PIPE)
+    try:
+        info = wait_for(lambda: (v if (v := status(state/'launcher-status.json')).get('phase') == 'ready' else None))
+        assert info['vector_store'] == 'none' and info['qdrant_pid'] is None
+        assert not (state/'qdrant/storage').exists()
+    finally:
+        owner.stdin.close()
+        owner.wait(timeout=15)

@@ -93,7 +93,7 @@ pub(super) fn execute(
     let mut parts = Vec::new();
     let indices = offsets(clean);
     let count = indices.len() - 1;
-    if count > 0 && count >= minimum {
+    if count > 0 {
         let mut start = 0;
         let mut ordinal = 0;
         while start < count {
@@ -110,7 +110,10 @@ pub(super) fn execute(
             };
             let part = trim(&clean[indices[start]..indices[end]]);
             if !part.is_empty() {
-                if part.chars().count() >= minimum {
+                // Keep short single-chunk documents and trailing document tails
+                // (totals, signatures, final rows) instead of silently dropping them.
+                let keep = part.chars().count() >= minimum || end == count;
+                if keep {
                     let cost = length(part, measure)?;
                     if cost > budget {
                         return Err("DOCUMENT_EMBEDDING_BUDGET_EXCEEDED");
@@ -194,4 +197,41 @@ fn prefix(
                 .expect("character boundary")
         });
     Ok(boundary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_documents_and_trailing_tails_are_not_silently_dropped() {
+        // Short document below `minimum` must still produce 1 searchable chunk.
+        let short = execute(
+            &json!({"text": "Итого: 4 850 000 руб.", "size": 200, "minimum": 80}),
+            None,
+        )
+        .unwrap();
+        let short_parts = short["parts"].as_array().unwrap();
+        assert_eq!(short_parts.len(), 1);
+        assert!(short_parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("4 850 000"));
+
+        // Trailing tail shorter than `minimum` at the end of a long document must survive.
+        let long_text = format!("{} Итого к оплате: 99000 руб.", "слово ".repeat(40));
+        let long = execute(
+            &json!({"text": long_text, "size": 120, "minimum": 60}),
+            None,
+        )
+        .unwrap();
+        let combined: String = long["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(combined.contains("99000"));
+    }
 }

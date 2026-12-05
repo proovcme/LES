@@ -20,6 +20,7 @@ mod embedding_worker;
 mod engineering;
 mod engineering_readers;
 mod external_embed;
+mod folder_workspace;
 mod frontend;
 mod history;
 mod index_batch;
@@ -525,7 +526,16 @@ fn main() {
             });
             axum::serve(
                 listener,
-                Router::new().fallback(dispatch).with_state(context),
+                Router::new()
+                    .fallback(dispatch)
+                    .with_state(context.clone())
+                    .route(
+                        "/folders",
+                        axum::routing::get(|| async {
+                            axum::response::Redirect::temporary("/folders/")
+                        }),
+                    )
+                    .nest("/folders/", folder_workspace::routes(context)),
             )
             .await
         })?;

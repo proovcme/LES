@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { errorMessage } from './lib/api';
+  import { errorMessage, request } from './lib/api';
   import type { Source } from './lib/contracts';
   import { sourceOrigin as pickSourceOrigin, sourceReadStart, sourcePage } from './lib/contracts';
   import { Workspace } from './lib/workspace.svelte';
@@ -53,6 +53,60 @@
         url.searchParams.delete('panel');
         history.replaceState(history.state, '', url);
       }
+      const localFile = url.searchParams.get('folder_file');
+      const documentId = url.searchParams.get('document');
+      const datasetId = url.searchParams.get('dataset');
+      if (localFile || (documentId && datasetId)) {
+        for (const k of ['folder_file', 'document', 'dataset']) url.searchParams.delete(k);
+        history.replaceState(history.state, '', url);
+        void action(async () => {
+          if (!workspace.session) throw new Error('Сначала откройте диалог.');
+          if (workspace.attachment) throw new Error('В черновике уже есть вложение. Сохраните его или уберите перед выбором другого источника.');
+          if (localFile) {
+            const selected = sessionStorage.getItem('les.folder.attachment');
+            sessionStorage.removeItem('les.folder.attachment');
+            if (selected !== localFile || !/^\d+$/.test(localFile)) throw new Error('Некорректный номер файла.');
+            const base = '/folders/api/file/' + localFile;
+            const detail = await request<{file:{name:string}}>(base);
+            const response = await fetch(base + '/raw?attachment=true');
+            if (response.status === 413) throw new Error('Файл больше 50 МБ. Для него доступен поиск цитат в папке.');
+            if (!response.ok) throw new Error('Оригинал файла недоступен.');
+            await workspace.attach(new File([await response.blob()], detail.file.name));
+          } else if (documentId && datasetId) {
+            await workspace.setScope({scope_type:'datasets', dataset_ids:[datasetId], project_ids:[], selected_sources_only:false, document_ids:[documentId]});
+            workspace.notice = 'Выбран документ из результатов поиска.';
+          }
+        });
+        return;
+      }
+      const forestFile = url.searchParams.get('forest_file') || '';
+      const forestPath = url.searchParams.get('forest_path') || '';
+      const forestHash = url.searchParams.get('forest_hash') || '';
+      const forestName = url.searchParams.get('forest_name') || forestFile;
+      const forestTopic = url.searchParams.get('forest_topic') || '';
+      const forestFolder = url.searchParams.get('forest_folder') || '';
+      const forestQuery = url.searchParams.get('forest_query') || '';
+      if (forestFile || forestPath || forestHash || forestTopic || forestFolder || forestQuery) {
+        for (const k of ['forest_file', 'forest_path', 'forest_hash', 'forest_name', 'forest_topic', 'forest_folder', 'forest_query']) {
+          url.searchParams.delete(k);
+        }
+        history.replaceState(history.state, '', url);
+        if (forestFile || forestPath || forestHash) {
+          void bindForestDocument({ relPath: forestFile, fullPath: forestPath, hash: forestHash, name: forestName });
+        } else {
+          const parts: string[] = [];
+          if (forestTopic) parts.push(`тема «${forestTopic}»`);
+          if (forestFolder) parts.push(`папка «${forestFolder}»`);
+          if (forestQuery) parts.push(`запрос «${forestQuery}»`);
+          workspace.notice = `Контекст из Леса знаний: ${parts.join(' · ')}`;
+          if (!workspace.text.trim()) {
+            workspace.text = forestTopic
+              ? `Собери ключевые факты по теме «${forestTopic}»`
+              : forestQuery || `Что находится в папке «${forestFolder}»?`;
+            workspace.changed();
+          }
+        }
+      }
     }).catch(() => {
       workspace.loading = false;
       workspace.error = 'Не удалось включить сохранение при закрытии окна. Перезапустите Лес; запуск чата остановлен, чтобы сохранить ваши данные.';
@@ -79,6 +133,56 @@
     });
   }
   function openStatus() { return navigate(statusPath); }
+  type LibraryDoc = { id: string; dataset_id: string; file_name: string; source_path?: string; file_hash?: string };
+  async function bindForestDocument(target: { relPath: string; fullPath: string; hash: string; name: string }) {
+    const norm = (value: string) => value.replace(/\\/g, '/').replace(/^\/+/, '');
+    const wantRel = norm(target.relPath);
+    const wantFull = norm(target.fullPath);
+    const wantHash = (target.hash || '').trim().toLowerCase();
+    const searchTerm = (target.name || target.relPath.split(/[\\/]/).pop() || '').trim();
+    const byHashMatches: LibraryDoc[] = [];
+    const byFullMatches: LibraryDoc[] = [];
+    for (const ds of workspace.datasets) {
+      try {
+        const params = new URLSearchParams({ dataset_id: ds.id, q: searchTerm, offset: '0', limit: '50' });
+        const page = await request<{ documents: LibraryDoc[] }>(`/api/light/library/file-identities?${params}`);
+        for (const doc of page.documents || []) {
+          const docSrc = norm(doc.source_path || '');
+          const docHash = (doc.file_hash || '').trim().toLowerCase();
+          if (wantFull && docSrc && docSrc === wantFull) {
+            if (!wantHash || !docHash || docHash === wantHash) byFullMatches.push(doc);
+          } else if (wantHash && docHash && docHash === wantHash) {
+            if (!wantFull || !docSrc || docSrc === wantFull) byHashMatches.push(doc);
+          }
+        }
+      } catch { /* Continue checking other datasets */ }
+    }
+    // Never bind a same-named file from another folder without exact path or hash verification.
+    const exact = byFullMatches.length === 1
+      ? byFullMatches[0]
+      : (byFullMatches.length === 0 && byHashMatches.length === 1 ? byHashMatches[0] : null);
+    const label = target.relPath || target.name;
+    if (exact) {
+      try {
+        await workspace.setScope({
+          scope_type: 'datasets',
+          dataset_ids: [exact.dataset_id],
+          project_ids: [],
+          selected_sources_only: false,
+          document_ids: [exact.id],
+        });
+        workspace.notice = `Закреплён документ из Леса знаний: ${exact.file_name}`;
+      } catch (error) {
+        workspace.notice = `Не удалось закрепить «${label}»: ${errorMessage(error)}`;
+      }
+    } else {
+      workspace.notice = `Файл «${label}» не найден среди подключённых наборов LES RAG. Подключите его папку в «Данных», чтобы закрепить в поиске.`;
+    }
+    if (!workspace.text.trim() && label) {
+      workspace.text = `Расскажи главное по файлу «${label}»`;
+      workspace.changed();
+    }
+  }
   function openSource(value: Source) { sourceTrigger = document.activeElement as HTMLElement; source = value; }
   function openOrigin(value: import('./lib/contracts').SourceOrigin) {
     if (source) source = pickSourceOrigin(source, value);
@@ -126,7 +230,7 @@
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'engineering'; mobileNav = false; }}><Icon name="file" />Чертежи и модели</button>
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'profiles'; mobileNav = false; }}><Icon name="settings" />Профили чата</button>
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'mcp'; mobileNav = false; }}><Icon name="settings" />Подключения MCP</button>
-      <button class="nav-item" disabled={disabled} onclick={() => navigate('/qdrant-visualizer/index.html')}><Icon name="tree" />Лес знаний</button>
+      <button class="nav-item" disabled={disabled} onclick={() => navigate('/folders/')}><Icon name="tree" />Лес знаний</button>
     </div>
     <div class="nav-footer">
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'update'; mobileNav = false; }}><Icon name="status" />Обновление</button>

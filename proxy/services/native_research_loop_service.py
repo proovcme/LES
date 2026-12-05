@@ -18,6 +18,14 @@ async def _run_bound(request, model, tool=None, *, timeout_code):
     lock = threading.Lock()
     failures = []
 
+    async def invoke(action):
+        # Transfer the original handler error across the asyncio/thread boundary.
+        # Older asyncio versions convert TimeoutError when copying failed futures.
+        try:
+            return await action, None
+        except Exception as error:
+            return None, error
+
     def exchange(operation, value):
         if cancelled.is_set():
             return {'error': {'code': 'CHAT_CANCELLED'}}
@@ -27,24 +35,14 @@ async def _run_bound(request, model, tool=None, *, timeout_code):
             action = tool(value['call'])
         else:
             return {'error': {'code': 'CHAT_IO_FAILED'}}
-        future = asyncio.run_coroutine_threadsafe(action, loop)
+        future = asyncio.run_coroutine_threadsafe(invoke(action), loop)
         with lock:
             active[0] = future
             if cancelled.is_set():
                 future.cancel()
         try:
-            return future.result(timeout=max(.001, value['timeout_ms'] / 1000))
+            result, handler_error = future.result(timeout=max(.001, value['timeout_ms'] / 1000))
         except FutureTimeout:
-            # asyncio.TimeoutError and concurrent.futures.TimeoutError are the
-            # same builtin type. A handler's own timeout must keep its cause;
-            # only an unfinished future means the native turn budget expired.
-            if future.done() and not future.cancelled():
-                original = future.exception()
-                if original is not None:
-                    failures.append(original)
-                    detail = getattr(original, 'detail', None)
-                    code = detail.get('code') if isinstance(detail, dict) else None
-                    return {'error': {'code': code or 'CHAT_IO_FAILED'}}
             future.cancel()
             error = SectionReadError(503, detail={'code': timeout_code})
             failures.append(error)
@@ -52,6 +50,13 @@ async def _run_bound(request, model, tool=None, *, timeout_code):
         except BaseException as error:
             failures.append(error)
             detail = getattr(error, 'detail', None)
+            code = detail.get('code') if isinstance(detail, dict) else None
+            return {'error': {'code': code or 'CHAT_IO_FAILED'}}
+        else:
+            if handler_error is None:
+                return result
+            failures.append(handler_error)
+            detail = getattr(handler_error, 'detail', None)
             code = detail.get('code') if isinstance(detail, dict) else None
             return {'error': {'code': code or 'CHAT_IO_FAILED'}}
         finally:

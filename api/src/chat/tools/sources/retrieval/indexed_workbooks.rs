@@ -10,10 +10,38 @@ fn words(value: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 pub(super) fn names(question: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    // 1. Extract quoted filenames with spaces (e.g. «Ведомость кабелей.xlsx», "Price List.xlsx")
+    for (open, close) in [('«', '»'), ('"', '"'), ('\'', '\''), ('„', '“'), ('“', '”')] {
+        let mut rest = question;
+        while let Some(start) = rest.find(open) {
+            let after = &rest[start + open.len_utf8()..];
+            if let Some(end) = after.find(close) {
+                let candidate = after[..end].trim().trim_matches('.');
+                if candidate.contains('.')
+                    && !candidate.starts_with('.')
+                    && super::original_reader(candidate) == "read_excel_source"
+                {
+                    out.insert(candidate.to_lowercase());
+                }
+                rest = &after[end + close.len_utf8()..];
+            } else {
+                break;
+            }
+        }
+    }
+    if !out.is_empty() {
+        return out.into_iter().take(4).collect();
+    }
+    // 2. Fallback: unquoted filename tokens (must contain a dot so bare "xlsx" is never treated as a filename!)
     question
         .split(|c: char| !(c.is_alphanumeric() || "._-".contains(c)))
         .map(|word| word.trim_matches('.'))
-        .filter(|word| super::original_reader(word) == "read_excel_source")
+        .filter(|word| {
+            word.contains('.')
+                && !word.starts_with('.')
+                && super::original_reader(word) == "read_excel_source"
+        })
         .map(str::to_lowercase)
         .take(4)
         .collect()

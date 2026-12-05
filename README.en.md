@@ -21,6 +21,16 @@ installer is unsigned. [Current release and checksums](https://github.com/proovc
 
 Installers are published separately from the source code. [All releases](https://github.com/proovcme/LES/releases) · [Source build number](config/version.json)
 
+## Knowledge Forest in source build 971
+
+| Task | Where to go |
+| --- | --- |
+| Find a file in a local folder | Open **Лес знаний → Папка на диске** and choose a folder. LES stores the catalog and extracted text in local SQLite. Folder search works without Qdrant. |
+| Search across indexed documents | Select **Наборы ЛЕС**. Content search uses the existing Qdrant index. Open the source or carry the selected document into chat. |
+| Organize duplicates | Choose **Дубликаты** to see identical files or **Скрыть копии** to group them in the results. **Порядок** lets you preview, apply and undo a filing plan. |
+
+In a local file card, **Найти цитату** reads the original again. **В чат ЛЕС** attaches the file to a chat draft. Generating an answer requires an assigned model. [Knowledge Forest guide in Russian](docs/UNIFIED_FOREST.md) · [Build 971 verification in Russian](docs/acceptance/unified-forest-971.md)
+
 ## What is blocking the handover
 
 > Is the construction document package ready to hand over to the client on December 4? What is blocking it, who is responsible, and when do they need to close each issue?
@@ -35,7 +45,7 @@ Open the schedule from the answer to verify the handover condition in the source
 
 ![Word schedule source view opened from the answer, showing the handover condition](assets/screenshots/project-release-source.png)
 
-## How search works
+## How indexed dataset search works
 
 ```mermaid
 flowchart LR

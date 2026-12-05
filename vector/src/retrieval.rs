@@ -50,7 +50,7 @@ impl Shard {
     fn hybrid_leg(&self, request: &Value, filters: &Value, limit: usize) -> Result<Vec<Value>> {
         let filter = query_filter(filters)?;
         let text = request["text"].as_str().ok_or("EDGE_QUERY_INVALID")?;
-        let values = les_core::lexical::current(&[text.to_owned()])?;
+        let values = les_core::lexical::query(text)?;
         let lexical = crate::bm25_trial::mode(request)?
             .is_some_and(|field| field != "_les_bm25_tokens_trial_v1")
             || !values["documents"][0]["terms"]

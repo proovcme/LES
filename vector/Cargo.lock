@@ -2070,6 +2070,7 @@ dependencies = [
  "getrandom 0.3.4",
  "image",
  "jsonschema",
+ "libc",
  "mail-parser",
  "ort",
  "parquet",

@@ -2,7 +2,8 @@ import { element, indexPreview, originalLink, passageCard, request, sourceTool }
 
 const byId = id => document.getElementById(id);
 const form = byId('lab-form');
-const input = byId('lab-question');
+const sharedWorkspace = !!byId('indexed-results');
+const input = byId('lab-question') || byId('search-input');
 const dataset = byId('lab-dataset');
 const mode = byId('lab-mode');
 const status = byId('lab-status');
@@ -13,6 +14,7 @@ const nameById = new Map();
 const groups = new Map();
 let current;
 let active;
+let emptyCatalog = false;
 
 function basename(name) {
   return String(name || 'Документ').split(/[\\/]/).at(-1);
@@ -39,6 +41,11 @@ function appendFile(file) {
   extra.hidden = true;
   card.append(extra);
   if (file.id) {
+    if ((document.body.dataset.nativeForest || sharedWorkspace) && file.dataset_id) {
+      const chat = element('a', 'Спросить по документу');
+      chat.href = '/app/?' + new URLSearchParams({document: file.id, dataset: file.dataset_id});
+      card.append(chat);
+    }
     if (current?.view === 'documents') {
       const original = originalLink({ doc_id: file.id, dataset_id: file.dataset_id, doc_name: file.file_name }, 'Открыть оригинал');
       if (original) card.append(original);
@@ -52,6 +59,7 @@ function appendFile(file) {
 }
 
 async function runSearch(next = false) {
+  if (emptyCatalog) return;
   if (!next) {
     const q = input.value.trim();
     if (!q) { status.textContent = 'Введите слово, обозначение или описание.'; return; }
@@ -60,6 +68,7 @@ async function runSearch(next = false) {
     results.replaceChildren();
     const params = new URLSearchParams({ q, view: mode.value });
     if (dataset.value) params.set('dataset', dataset.value);
+    if (sharedWorkspace) params.set('source', 'index');
     history.replaceState(null, '', '?' + params);
   }
   const search = current;
@@ -119,17 +128,30 @@ form.addEventListener('submit', event => { event.preventDefault(); void runSearc
 more.addEventListener('click', () => void runSearch(true));
 
 const params = new URLSearchParams(location.search);
-input.value = params.get('q') || '';
+if (!sharedWorkspace || params.has('q')) input.value = params.get('q') || '';
 mode.value = params.get('view') === 'documents' ? 'documents' : 'passages';
 try {
-  const data = await request('/api/light/library');
+  const [data, config] = await Promise.all([
+    request('/api/light/library'),
+    sharedWorkspace ? request('/api/light/frontend') : null,
+  ]);
+  if (config && !config.indexed_attachments) {
+    mode.querySelector('option[value="passages"]').disabled = true;
+    mode.value = 'documents';
+    byId('index-availability').hidden = false;
+  }
   for (const item of data.datasets || []) {
     nameById.set(item.id, item.name || item.id);
     dataset.add(new Option(item.name || item.id, item.id));
   }
+  emptyCatalog = !nameById.size;
+  if (emptyCatalog) {
+    status.textContent = 'В библиотеке пока нет наборов. Подключите папку в разделе «Данные» или выберите «Папка на диске».';
+    submit.disabled = true;
+  }
   const selected = params.get('dataset');
   if (nameById.has(selected)) dataset.value = selected;
-  if (input.value.trim()) void runSearch();
+  if (!sharedWorkspace && input.value.trim()) void runSearch();
 } catch (failure) {
   status.textContent = failure.message;
 }

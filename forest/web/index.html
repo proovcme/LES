@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Лес знаний · LES RAG</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <dialog id="folder-dialog" aria-labelledby="folder-title">
+    <form id="folder-form">
+      <h2 id="folder-title">Открыть папку</h2>
+      <label for="folder-path">Путь к папке</label>
+      <input id="folder-path" required autocomplete="off" />
+      <p id="folder-error" role="status"></p>
+      <div><button id="folder-cancel" type="button">Отмена</button><button type="submit">Открыть</button></div>
+    </form>
+  </dialog>
+  <div class="les-shell">
+    <nav id="les-nav" class="app-nav" aria-label="Основная навигация">
+      <a class="nav-brand" data-les-route="/app/" href="/app/" aria-label="Лес — главный экран">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m12 3-6 8h3l-5 7h7v3h2v-3h7l-5-7h3l-6-8Z"/>
+        </svg>
+        <span>ЛЕС<small>RAG</small></span>
+      </a>
+      <div class="nav-links">
+        <a class="nav-item" data-les-route="/app/" href="/app/">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H8l-4 4V4Z"/></svg>
+          Чат
+        </a>
+        <a class="nav-item" data-les-route="/app/?panel=data" href="/app/?panel=data">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5h6l2 2h10v13H3V7Z"/></svg>
+          Данные
+        </a>
+        <a class="nav-item" data-les-route="/app/?panel=engineering" href="/app/?panel=engineering">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          Чертежи и модели
+        </a>
+        <a class="nav-item" href="./" aria-current="page">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-6 8h3l-5 7h7v3h2v-3h7l-5-7h3l-6-8Z"/></svg>
+          Лес знаний
+        </a>
+      </div>
+
+      <div class="nav-folder-box">
+        <div class="workspace-sources" aria-label="Где искать"><button id="source-folder" type="button" aria-pressed="true">Папка на диске</button><a id="source-index" data-les-route="/qdrant-visualizer/search.html" href="/qdrant-visualizer/search.html">Наборы ЛЕС</a></div>
+        <div class="root-row">
+          <select id="root-select" class="root-select" aria-label="Текущая папка"><option value="">Выберите папку…</option></select>
+          <button id="add-folder-btn" type="button" class="add-folder-btn" title="Подключить любую папку на диске (Windows / macOS / Linux)" aria-label="Выбрать папку">+</button>
+        </div>
+      </div>
+
+      <details class="nav-disclosure" open>
+        <summary>
+          <span>Темы</span>
+          <button id="topic-clear" type="button" class="sidebar-clear hidden" title="Сбросить тему">Сброс</button>
+        </summary>
+        <div id="topic-list" class="topic-list"></div>
+      </details>
+
+      <details class="nav-disclosure">
+        <summary>
+          <span>Папки и подпапки</span>
+          <button id="sidebar-clear" type="button" class="sidebar-clear hidden" title="Сбросить фильтр папки">Сброс</button>
+        </summary>
+        <div id="folder-tree" class="folder-tree"></div>
+      </details>
+
+      <div id="rag-datasets-section" class="nav-datasets hidden">
+        <div class="nav-section-title">Индексированные наборы</div>
+        <div id="rag-datasets-list" class="nav-datasets-list"></div>
+      </div>
+
+      <div class="nav-footer">
+        <button id="semantic-enable-btn" type="button" class="nav-semantic-btn" title="Включить полный смысловой индекс по папке (опционально)">
+          <span id="semantic-state-label">Смысловой индекс: выкл</span>
+          <small id="semantic-size-label"></small>
+        </button>
+        <a class="nav-item" data-les-route="/app/?view=status" href="/app/?view=status">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h5l3-7 3 14 3-7h4"/></svg>
+          <span>Состояние<small id="nav-status-hint" class="nav-status-hint"></small></span>
+        </a>
+        <a class="nav-item" data-les-route="/app/?panel=models" href="/app/?panel=models">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg>
+          Модели
+        </a>
+
+      </div>
+    </nav>
+
+    <div class="app">
+      <header class="topbar">
+        <button id="mobile-nav-btn" type="button" class="mobile-nav-btn" aria-label="Открыть навигацию" aria-expanded="false" aria-controls="les-nav">☰</button>
+
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+            <circle cx="8.8" cy="8.8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M13.2 13.2L17.5 17.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <input id="search-input" type="search" placeholder="Найти файл по имени или содержимому" aria-label="Поиск по документам" autocomplete="off" spellcheck="false" />
+          <span id="search-meta" class="search-meta"></span>
+        </div>
+
+        <nav class="mode-switch" aria-label="Вид">
+          <button class="mode-btn active" data-mode="table" title="Список (клавиша 1)">Список</button>
+          <button class="mode-btn" data-mode="thicket" title="Карта (клавиша 2)">Карта</button>
+          <button class="mode-btn" data-mode="fpv" title="3D-лес (клавиша 3)">3D</button>
+        </nav>
+
+        <button id="filters-toggle" type="button" class="quiet-btn" aria-expanded="false" title="Фильтры по типу, размеру, дате и дублям">
+          Фильтры
+        </button>
+
+        <button id="organize-open" type="button" class="quiet-btn" title="План автосортировки по смыслам и дублям (dry-run)">
+          Порядок
+        </button>
+
+        <button id="status-pill" type="button" class="status-pill scanning" title="Ход индексации">
+          <span class="dot"></span>
+          <span id="status-text">Сканирование…</span>
+        </button>
+      </header>
+
+      <section id="index-panel" class="index-panel hidden" aria-label="Ход индексации">
+      <div class="index-panel-head">
+        <div class="index-panel-title">
+          <strong>Индексация леса</strong>
+          <span id="index-summary" class="index-summary">Подготовка…</span>
+        </div>
+        <div class="index-panel-actions">
+          <button id="index-reindex" class="ctrl-btn" type="button">Переиндексировать</button>
+          <button id="index-hide" class="ctrl-btn" type="button">Свернуть</button>
+        </div>
+      </div>
+      <div class="index-stages">
+        <div id="stage-scan" class="stage-card">
+          <div class="stage-top"><span>1. Скан · Дубли · Версии</span><strong id="stage-scan-val">—</strong></div>
+          <div class="stage-bar"><div id="stage-scan-fill" class="stage-fill"></div></div>
+        </div>
+        <div id="stage-text" class="stage-card">
+          <div class="stage-top"><span>2. Текст и CAD (PDF/Office/DWG)</span><strong id="stage-text-val">—</strong></div>
+          <div class="stage-bar"><div id="stage-text-fill" class="stage-fill"></div></div>
+        </div>
+        <div id="stage-ocr" class="stage-card">
+          <div class="stage-top"><span>3. Apple Vision OCR</span><strong id="stage-ocr-val">—</strong></div>
+          <div class="stage-bar"><div id="stage-ocr-fill" class="stage-fill"></div></div>
+        </div>
+        <div id="stage-neural" class="stage-card">
+          <div class="stage-top"><span>4. Нейро-векторы int8</span><strong id="stage-neural-val">—</strong></div>
+          <div class="stage-bar"><div id="stage-neural-fill" class="stage-fill"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <div id="search-hints" class="search-hints hidden" aria-hidden="true"></div>
+
+    <div id="filterbar" class="filterbar hidden">
+      <div id="species-pills" class="pills"></div>
+      <div class="filter-right">
+        <div class="layout-toggle" title="Раскладка Чащи и 3D-леса">
+          <button class="layout-btn active" data-layout="folders">По папкам</button>
+          <button class="layout-btn" data-layout="semantic">По смыслу</button>
+        </div>
+        <select id="group-select" class="grove-select" title="Группировка в таблице">
+          <option value="none">Список</option>
+          <option value="semantic">Группы: По смыслам</option>
+          <option value="grove">Группы: По рощам</option>
+          <option value="versions">Группы: По версиям</option>
+          <option value="species">Группы: По породам</option>
+        </select>
+        <select id="size-filter" class="grove-select" title="Фильтр по размеру файла">
+          <option value="0">Любой размер</option>
+          <option value="1048576">&gt; 1 МБ</option>
+          <option value="10485760">&gt; 10 МБ</option>
+          <option value="52428800">&gt; 50 МБ</option>
+        </select>
+        <select id="date-filter" class="grove-select" title="Фильтр по дате изменения">
+          <option value="all">Любая дата</option>
+          <option value="7d">За 7 дней</option>
+          <option value="30d">За 30 дней</option>
+          <option value="365d">За год</option>
+          <option value="old">Старше года</option>
+        </select>
+        <select id="grove-select" class="grove-select" title="Фильтр по папке">
+          <option value="">Все папки</option>
+        </select>
+        <button id="ver-toggle" class="pill ver-pill" title="Показать только файлы с историей версий">
+          Версии
+        </button>
+        <label class="pill"><input id="collapse-copies" type="checkbox" /> Скрыть копии</label>
+        <button id="dup-toggle" class="pill dup-pill" title="Показать только точные дубликаты">
+          Дубликаты <span id="dup-badge">0</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <main class="stage">
+        <section id="indexed-results" aria-label="Поиск по индексированным наборам" hidden>
+          <form id="lab-form">
+            <label>Набор <select id="lab-dataset"><option value="">Все наборы</option></select></label>
+            <label>Искать по <select id="lab-mode"><option value="passages">Содержимому</option><option value="documents">Имени и пути</option></select></label>
+            <button type="submit" class="quiet-btn" id="lab-submit">Найти</button>
+            <a href="/qdrant-visualizer/index.html">Карта наборов</a>
+          </form>
+          <p id="index-availability" hidden>Доступен поиск по именам в каталоге. Для поиска по содержимому запустите ЛЕС с Qdrant.</p>
+          <p id="lab-status" role="status">Введите запрос в строке поиска.</p>
+          <div id="lab-results"></div><button id="lab-more" type="button" class="quiet-btn" hidden>Ещё результаты</button>
+        </section>
+        <!-- VIEW 1: TABLE -->
+        <section id="view-table" class="view active">
+          <div class="table-wrap">
+            <table class="results-table">
+              <thead>
+                <tr>
+                  <th style="width: 76%" class="sortable" data-sort="name">Документ <span class="sort-ind"></span></th>
+                  <th style="width: 11%; text-align: right" class="sortable" data-sort="size">Размер <span class="sort-ind"></span></th>
+                  <th style="width: 13%; text-align: right" class="sortable active-sort" data-sort="mtime">Изменён <span class="sort-ind">▼</span></th>
+                </tr>
+              </thead>
+              <tbody id="table-body"></tbody>
+            </table>
+            <button type="button" class="quiet-btn" id="show-all-results" hidden>Показать все совпадения</button>
+            <div id="table-empty" class="empty-box hidden">
+              <h3>В этой части леса ничего не найдено</h3>
+              <p>Измените запрос или снимите фильтры.</p>
+              <button type="button" class="quiet-btn" id="empty-folder-btn" hidden>Выбрать папку</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: THICKET (2D MAP) -->
+        <section id="view-thicket" class="view">
+          <canvas id="thicket-canvas"></canvas>
+          <div id="thicket-tooltip" class="map-tooltip hidden"></div>
+          <div class="canvas-controls">
+            <button id="thicket-zoom-in" class="ctrl-btn" title="Приблизить">+</button>
+            <button id="thicket-zoom-out" class="ctrl-btn" title="Отдалить">−</button>
+            <button id="thicket-reset" class="ctrl-btn" title="Весь лес">Весь лес</button>
+            <button id="thicket-focus-hits" class="ctrl-btn" title="К найденным">К находкам</button>
+          </div>
+          <div class="canvas-legend">
+            <span><strong>Колесо</strong> зум · <strong>Тянуть</strong> карта · <strong>Клик</strong> файл · <strong>2× клик</strong> в 3D</span>
+          </div>
+        </section>
+
+        <!-- VIEW 3: FIRST PERSON 3D -->
+        <section id="view-fpv" class="view">
+          <div id="fpv-container"></div>
+          <div class="fpv-crosshair" aria-hidden="true">+</div>
+          <div id="fpv-hover" class="fpv-hover hidden"></div>
+          <div class="fpv-hud-top">
+            <div id="fpv-location" class="fpv-location">Поляна</div>
+            <div class="fpv-trail-controls">
+              <button id="fpv-prev-hit" class="ctrl-btn" title="Предыдущая находка">←</button>
+              <button id="fpv-tour" class="ctrl-btn primary" title="Автопролёт по найденным деревьям">Тропа поиска</button>
+              <button id="fpv-next-hit" class="ctrl-btn" title="Следующая находка">→</button>
+              <button id="fpv-altitude" class="ctrl-btn" title="Подняться над кронами">Над кронами</button>
+              <button id="fpv-atmosphere" class="ctrl-btn" title="Переключить освещение">Сумерки</button>
+            </div>
+          </div>
+          <canvas id="fpv-minimap" class="fpv-minimap" width="168" height="168" title="Радар леса"></canvas>
+          <div class="canvas-legend">
+            <span><strong>WASD / Стрелки</strong> шаг · <strong>Тянуть мышью</strong> осмотр · <strong>Shift</strong> бег · <strong>Клик по дереву</strong> открыть карточку</span>
+          </div>
+        </section>
+      </main>
+
+      <!-- INSPECTOR DRAWER -->
+      <aside id="inspector" class="inspector hidden">
+        <div class="inspector-head">
+          <div class="inspector-title-wrap">
+            <span id="insp-species" class="species-tag"></span>
+            <h2 id="insp-name"></h2>
+            <p id="insp-path" class="insp-path"></p>
+          </div>
+          <button id="insp-close" class="icon-btn" title="Закрыть">✕</button>
+        </div>
+
+        <div class="inspector-actions">
+          <button id="insp-open" class="action-btn primary">Открыть</button>
+          <a id="insp-ask-chat" class="action-btn primary-outline" data-les-route="/app/" href="/app/" title="Закрепить этот файл в чате LES RAG">В чат ЛЕС</a>
+          <button id="insp-reveal" class="action-btn">Показать в папке</button>
+          <button id="insp-ai-summary" class="action-btn" title="Сгенерировать краткое саммари локальной нейросетью">✦ AI-саммари</button>
+          <button id="insp-goto-thicket" class="action-btn">На карте</button>
+          <button id="insp-goto-3d" class="action-btn">В 3D</button>
+        </div>
+
+        <div id="insp-meta" class="insp-meta"></div>
+
+        <div id="insp-summary-box" class="insp-section hidden">
+          <h3>Содержание</h3>
+          <p id="insp-summary" class="insp-summary"></p>
+        </div>
+
+        <div id="insp-ask-section" class="insp-section">
+          <h3>Спросить по этому файлу</h3>
+          <form id="insp-ask-form" class="insp-ask-form">
+            <input id="insp-ask-input" type="text" placeholder="Задайте вопрос по выбранному оригиналу…" autocomplete="off" />
+            <button id="insp-ask-submit" type="submit" class="action-btn primary">Спросить</button>
+          </form>
+          <div id="insp-ask-result" class="insp-ask-result hidden"></div>
+        </div>
+
+        <div id="insp-media" class="insp-media hidden"></div>
+
+        <details id="insp-text-section" class="insp-section hidden">
+          <summary id="insp-text-title">Содержимое из индекса</summary>
+          <pre id="insp-text" class="insp-text"></pre>
+        </details>
+
+        <div id="insp-versions-section" class="insp-section hidden">
+          <h3>История версий (<span id="insp-versions-count">0</span>)</h3>
+          <ul id="insp-versions" class="sibling-list"></ul>
+        </div>
+
+        <div id="insp-dups-section" class="insp-section hidden">
+          <h3>Точные дубликаты (<span id="insp-dups-count">0</span>)</h3>
+          <ul id="insp-dups" class="sibling-list"></ul>
+        </div>
+
+        <div id="insp-neighbors-section" class="insp-section hidden">
+          <h3>Соседние деревья в роще</h3>
+          <ul id="insp-neighbors" class="sibling-list"></ul>
+        </div>
+      </aside>
+    </div>
+    </div>
+  </div>
+
+  <!-- AUTO-ORGANIZE DRY-RUN MODAL -->
+  <div id="org-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="org-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="org-title">Автосортировка по смыслам (Dry-run план)</h2>
+          <p class="modal-sub">Ни один файл не изменится, пока вы не нажмёте «Применить». Все действия записываются в журнал отката.</p>
+        </div>
+        <button id="org-close" class="icon-btn" title="Закрыть">✕</button>
+      </div>
+
+      <div id="org-stats" class="org-stats"></div>
+
+      <div class="org-options">
+        <label class="org-radio">
+          <input type="radio" name="org-mode" value="copy" checked />
+          <span><strong>Скопировать</strong> в <code>_ЛЕС_Раскладка</code> (оригиналы не трогаем)</span>
+        </label>
+        <label class="org-radio">
+          <input type="radio" name="org-mode" value="move" />
+          <span><strong>Переместить</strong> с возможностью отмены</span>
+        </label>
+      </div>
+
+      <div id="org-folders" class="org-folders"></div>
+
+      <div id="org-feedback" role="status" class="org-feedback hidden"></div>
+
+      <div class="modal-foot">
+        <button id="org-undo" class="action-btn hidden">Откатить последнее действие</button>
+        <div class="modal-foot-right">
+          <button id="org-cancel" class="action-btn">Закрыть</button>
+          <button id="org-apply" class="action-btn primary">Применить выбранные папки</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -36,3 +36,5 @@
   }
   .mobile-menu { display: inline-flex; }
 }
+
+body:not([data-native-forest]) .folder-workspace-link { display: none; }
