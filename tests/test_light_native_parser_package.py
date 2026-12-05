@@ -6,7 +6,7 @@ from tools import native_asset
 
 
 def test_api_tracks_transitive_embedded_files_and_ignores_unrelated_config(tmp_path):
-    for crate in ('core', 'api', 'vector'):
+    for crate in ('core', 'api', 'vector', 'forest'):
         folder = tmp_path / crate
         (folder/'src').mkdir(parents=True)
         for name in ('Cargo.toml', 'Cargo.lock'):
@@ -20,7 +20,15 @@ def test_api_tracks_transitive_embedded_files_and_ignores_unrelated_config(tmp_p
     (tmp_path/'core/src/lib.rs').write_text('\n'.join(
         f'const X{i}: &str = include_str!(\n  "../../config/{name}.json"\n);'
         for i, name in enumerate(names)))
+    web = tmp_path/'forest/web'
+    web.mkdir()
+    shell = web/'index.html'
+    shell.write_text('<main></main>')
+    (tmp_path/'forest/src/lib.rs').write_text('const HTML: &str = include_str!("../web/index.html");')
     original = native_asset.source_digest('api', tmp_path)
+    shell.write_text('<main>Лес</main>')
+    assert native_asset.source_digest('api', tmp_path) != original
+    shell.write_text('<main></main>')
     for name in names:
         path = config/f'{name}.json'
         path.write_text('{ }')

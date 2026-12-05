@@ -8,9 +8,33 @@ pub fn ranks(r: &Value) -> Result<Value> {
         .as_f64()
         .filter(|v| v.is_finite() && *v > 0.)
         .ok_or("RRF_CONSTANT_INVALID")?;
+    let weights: Option<Vec<f64>> = match r.get("channel_weights") {
+        Some(Value::Array(arr)) => {
+            let mut w = Vec::with_capacity(arr.len());
+            for item in arr {
+                w.push(
+                    item.as_f64()
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .ok_or("RRF_REQUEST_INVALID")?,
+                );
+            }
+            Some(w)
+        }
+        Some(Value::Null) | None => None,
+        _ => return Err("RRF_REQUEST_INVALID"),
+    };
     let mut positions = HashMap::new();
     let mut rows = Vec::<(Value, f64)>::new();
-    for channel in r["channels"].as_array().ok_or("RRF_REQUEST_INVALID")? {
+    for (ch_idx, channel) in r["channels"]
+        .as_array()
+        .ok_or("RRF_REQUEST_INVALID")?
+        .iter()
+        .enumerate()
+    {
+        let ch_weight = weights
+            .as_ref()
+            .and_then(|w| w.get(ch_idx).copied())
+            .unwrap_or(1.0);
         for (rank, id) in channel
             .as_array()
             .ok_or("RRF_REQUEST_INVALID")?
@@ -25,7 +49,7 @@ pub fn ranks(r: &Value) -> Result<Value> {
                 rows.push((id.clone(), 0.));
                 rows.len() - 1
             });
-            rows[index].1 += 1. / (constant + rank as f64);
+            rows[index].1 += ch_weight / (constant + rank as f64);
         }
     }
     rows.sort_by(|a, b| b.1.total_cmp(&a.1)); // Stable ties retain first channel's encounter order.
@@ -45,7 +69,11 @@ pub fn merge(
     constant: f64,
     method: &str,
 ) -> Result<Vec<Value>> {
-    if channels.len() > 8 || channels.iter().any(|c| c.len() > 4096) || limit > 4096 {
+    retrieve(channels, limit, constant, method, false)
+}
+
+fn fused_order(channels: &[Vec<Value>], constant: f64, method: &str) -> Result<Vec<Value>> {
+    if channels.len() > 8 || channels.iter().any(|c| c.len() > 4096) {
         return Err("FUSION_LIMIT_INVALID");
     }
     if !matches!(method, "rrf" | "dbsf") {
@@ -86,9 +114,10 @@ pub fn merge(
         }
         lists.push(list);
     }
+    let full_limit = records.len();
     let hits = if method == "rrf" {
         ranks(&json!({"action":"fuse","channels":lists.iter().map(|c|c.iter().map(|p|&p.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "rank_constant":constant,"limit":limit}))?["hits"].as_array().ok_or("FUSION_RESULT_INVALID")?.clone()
+            "rank_constant":constant,"limit":full_limit}))?["hits"].as_array().ok_or("FUSION_RESULT_INVALID")?.clone()
     } else {
         // Standard DBSF: sample deviation, +/-3 sigma endpoints, no clipping.
         let mut scores = HashMap::<String, (Value, f64, usize)>::new();
@@ -128,17 +157,22 @@ pub fn merge(
         scores.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
         scores
             .into_iter()
-            .take(limit)
+            .take(full_limit)
             .map(|(id, score, _)| json!([id, score]))
             .collect()
     };
-    hits.into_iter().map(|hit| {
-        let key=hit[0].to_string();
-        let mut point=records.remove(&key).ok_or("FUSION_RESULT_INVALID")?;
-        point["score"]=hit[1].clone();
-        point["retrieval_fusion"]=json!({"schema":"les.retrieval-fusion.v1","method":method,"channels":provenance.remove(&key).unwrap_or_default()});
-        Ok(point)
-    }).collect()
+    let all_points: Vec<Value> = hits
+        .into_iter()
+        .map(|hit| {
+            let key = hit[0].to_string();
+            let mut point = records.remove(&key).ok_or("FUSION_RESULT_INVALID")?;
+            point["score"] = hit[1].clone();
+            point["retrieval_fusion"] = json!({"schema":"les.retrieval-fusion.v1","method":method,"channels":provenance.remove(&key).unwrap_or_default()});
+            Ok(point)
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    Ok(all_points)
 }
 
 pub fn execute(request: &Value) -> Result<Value> {
@@ -163,16 +197,14 @@ pub fn retrieve(
     method: &str,
     preserve_heads: bool,
 ) -> Result<Vec<Value>> {
-    if !preserve_heads {
-        return merge(channels, limit, constant, method);
-    }
     if limit > 4096 {
         return Err("FUSION_LIMIT_INVALID");
     }
-    let count = channels.iter().map(Vec::len).sum::<usize>();
-    let mut ranked = merge(channels, count, constant, method)?;
-    for (i, p) in ranked.iter_mut().enumerate() {
-        p["retrieval_fusion"]["fusion_rank"] = json!(i + 1);
+    let mut ranked = fused_order(channels, constant, method)?;
+    if preserve_heads {
+        for (i, p) in ranked.iter_mut().enumerate() {
+            p["retrieval_fusion"]["fusion_rank"] = json!(i + 1);
+        }
     }
     let leader = |p: &Value| {
         p["retrieval_fusion"]["channels"]
@@ -181,26 +213,69 @@ pub fn retrieve(
             .iter()
             .any(|c| c["rank"] == 1)
     };
-    let covered = ranked.iter().filter(|p| leader(p)).count() <= limit;
-    // If there are fewer slots than leaders, preserve relevance order and
-    // explicitly report insufficient capacity instead of favoring one channel.
-    if covered {
-        // Reserve membership, never a top relevance position. Promoting every
-        // channel head after fusion made an isolated lexical hit look stronger
-        // than joint evidence, and also corrupted the downstream rank prior.
-        let mut others = limit - ranked.iter().filter(|p| leader(p)).count();
-        ranked.retain(|p| {
-            if leader(p) {
-                true
-            } else if others > 0 {
-                others -= 1;
-                true
-            } else {
-                false
+    let heads = ranked.iter().filter(|p| leader(p)).count();
+    let covered = heads <= limit;
+    if ranked.len() > limit && (!preserve_heads || covered) {
+        let doc = |p: &Value| {
+            let payload = &p["payload"];
+            let name = payload["doc_id"]
+                .as_str()
+                .or_else(|| payload["file_name"].as_str())?;
+            Some((
+                payload["dataset_id"].as_str().unwrap_or("").to_owned(),
+                name.to_owned(),
+            ))
+        };
+        let mut selected = vec![false; ranked.len()];
+        let mut docs = HashSet::new();
+        let mut count = 0;
+        for (i, p) in ranked.iter().enumerate() {
+            if preserve_heads && leader(p) {
+                selected[i] = true;
+                count += 1;
+                if let Some(key) = doc(p) {
+                    docs.insert(key);
+                }
             }
+        }
+        // Select membership before truncation, retaining the original relevance order.
+        for (i, p) in ranked.iter().enumerate() {
+            if count == limit {
+                break;
+            }
+            if !selected[i] && doc(p).is_some_and(|key| docs.insert(key)) {
+                selected[i] = true;
+                count += 1;
+            }
+        }
+        if !preserve_heads {
+            let (mut first, rest): (Vec<_>, Vec<_>) = ranked
+                .into_iter()
+                .zip(selected)
+                .partition(|(_, representative)| *representative);
+            first.extend(rest);
+            return Ok(first
+                .into_iter()
+                .take(limit)
+                .map(|(point, _)| point)
+                .collect());
+        }
+        let mut selected = selected.into_iter();
+        ranked.retain(|_| {
+            if selected.next() == Some(true) {
+                return true;
+            }
+            if count >= limit {
+                return false;
+            }
+            count += 1;
+            true
         });
     }
     ranked.truncate(limit);
+    if !preserve_heads {
+        return Ok(ranked);
+    }
     for (i, p) in ranked.iter_mut().enumerate() {
         p["retrieval_fusion"]["selection_rank"] = json!(i + 1);
         p["retrieval_fusion"]["head_coverage"] = json!(if covered {
@@ -217,6 +292,32 @@ mod tests {
     use super::*;
     fn p(id: usize, score: f64) -> Value {
         json!({"id":id,"score":score,"payload":{"text":format!("source {id}")}})
+    }
+    #[test]
+    fn both_folder_search_and_chat_keep_independent_documents() {
+        let rows: Vec<_> = (0..20)
+            .map(|id| {
+                let mut row = p(id, (20 - id) as f64);
+                row["payload"]["file_name"] = json!(if id < 18 {
+                    "large"
+                } else if id == 18 {
+                    "B"
+                } else {
+                    "C"
+                });
+                row
+            })
+            .collect();
+        for heads in [true, false] {
+            let selected = retrieve(std::slice::from_ref(&rows), 3, 10.0, "rrf", heads).unwrap();
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|p| p["id"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                [0, 18, 19]
+            );
+        }
     }
     #[test]
     fn rrf_keeps_existing_formula_and_counts_one_vote_per_channel() {

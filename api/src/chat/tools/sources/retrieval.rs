@@ -81,45 +81,70 @@ fn a_continuation_never_silently_reads_another_index_generation() {
     );
 }
 
-/// A materialized page view replaces all its search chunks at read time. Count
-/// that page once *before* applying the document quota and shortlist limit.
-/// Pages without such a view keep their separate chunks and continuations.
+/// Keep distinct ranked hits on the same PDF page so two different facts on one
+/// page are never collapsed away before answer assembly; deduplicate only
+/// identical materialized Word reading units or identical PDF page text.
 fn reading_units(points: &[Value]) -> Vec<Value> {
-    let page = |p: &Value| {
+    let word_key = |p: &Value| {
         let p = &p["payload"];
-        if let Some(unit) = p["source_unit_id"].as_u64() {
-            return Some(
-                json!([
-                    p["dataset_id"],
-                    p["file_name"],
-                    p["source_sha256"],
-                    "word",
-                    unit
-                ])
-                .to_string(),
-            );
-        }
-        p["page"].as_u64().map(|page| {
-            json!([p["dataset_id"], p["file_name"], p["source_sha256"], page]).to_string()
+        p["source_unit_id"].as_u64().map(|unit| {
+            json!([
+                p["dataset_id"],
+                p["file_name"],
+                p["source_sha256"],
+                "word",
+                unit
+            ])
+            .to_string()
         })
     };
-    let materialized: std::collections::HashSet<_> = points
+    let materialized_word: std::collections::HashSet<_> = points
         .iter()
-        .filter(|p| {
-            (p["payload"]["word_reading_schema"] == "les.document-reading.v1")
-                || (p["payload"]["pdf_page_view_schema"] == "les.pdf-page-view.v1"
-                    && p["payload"]["pdf_page_view"]
-                        .as_str()
-                        .is_some_and(|v| !v.is_empty()))
-        })
-        .filter_map(&page)
+        .filter(|p| p["payload"]["word_reading_schema"] == "les.document-reading.v1")
+        .filter_map(&word_key)
         .collect();
-    let mut seen = std::collections::HashSet::new();
+    let page_key = |payload: &Value, page: u64| {
+        json!([
+            payload["dataset_id"],
+            payload["file_name"],
+            payload["source_sha256"],
+            page
+        ])
+        .to_string()
+    };
+    let projected_pages: std::collections::HashSet<_> = points
+        .iter()
+        .map(|row| &row["payload"])
+        .filter(|p| {
+            p["pdf_page_view_schema"] == "les.pdf-page-view.v1"
+                && p["pdf_page_view"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .filter_map(|p| p["page"].as_u64().map(|page| page_key(p, page)))
+        .collect();
+    let mut seen_word = std::collections::HashSet::new();
+    let mut seen_pdf_text = std::collections::HashSet::new();
     points
         .iter()
-        .filter(|p| match page(p) {
-            Some(key) if materialized.contains(&key) => seen.insert(key),
-            _ => true,
+        .filter(|p| {
+            if let Some(key) = word_key(p) {
+                if materialized_word.contains(&key) {
+                    return seen_word.insert(key);
+                }
+            }
+            let payload = &p["payload"];
+            if let Some(page) = payload["page"].as_u64() {
+                let text = payload["text"].as_str().unwrap_or("").trim();
+                let key = page_key(payload, page);
+                // Only a materialized page guarantees that textless hits point to
+                // the same reading unit. Unprojected continuations retain their IDs.
+                if text.is_empty() && !projected_pages.contains(&key) {
+                    return true;
+                }
+                return seen_pdf_text.insert((key, text.to_owned()));
+            }
+            true
         })
         .cloned()
         .collect()
@@ -131,6 +156,8 @@ fn visuals_complete(payload: &Value) -> bool {
 fn query_text(settings: &Settings, query: &str) -> Result<String> {
     match settings.get("RAG_QUERY_EMBEDDING_MODE","raw-v1") {
         "raw-v1"=>Ok(query.into()),
+        "e5-retrieval-v1"=>Ok(format!("query: {query}")),
+        "bge-retrieval-v1"=>Ok(format!("Represent this sentence for searching relevant passages: {query}")),
         // The same explicit asymmetric contract as the legacy adapter. It changes
         // only query embeddings; indexed document vectors are never rewritten.
         "qwen-retrieval-v1" if settings.get("LES_EMBED_PROFILE","legacy")=="qwen"=>Ok(format!("Instruct: Given a search query, retrieve relevant passages from the selected corpus\nQuery: {query}")),
@@ -523,10 +550,35 @@ async fn search_view(
             pinned_revision(&args, &result["revision"])?;
             let raw_points = result["points"].as_array().ok_or("INDEX_READ_INVALID")?;
             control.snapshot("retrieval",query,raw_points);
-            // Keep navigation in ranked order across pages, including matches
-            // from the same file.
+            // Keep navigation in ranked order across pages, ensuring per-document diversity
+            // across multi-file searches so one large document never starves other matching files.
             let ranked = reading_units(raw_points);
             let ranked = if indexed { spread_dwg_labels(ranked) } else { ranked };
+            let doc_diversity = policy["document_diversity_k"]
+                .as_u64()
+                .unwrap_or(2)
+                .clamp(1, 8) as usize;
+            let ranked = if files.len() != 1 {
+                let mut primary = Vec::with_capacity(ranked.len());
+                let mut overflow = Vec::new();
+                let mut per_doc: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for pt in ranked {
+                    let key = json!([pt["payload"]["dataset_id"], pt["payload"]["file_name"]])
+                        .to_string();
+                    let count = per_doc.entry(key).or_insert(0);
+                    if *count < doc_diversity {
+                        *count += 1;
+                        primary.push(pt);
+                    } else {
+                        overflow.push(pt);
+                    }
+                }
+                primary.extend(overflow);
+                primary
+            } else {
+                ranked
+            };
             let pdf_focus = automatic_pdf && raw_points.iter().any(|p| super::pdf_focus::is_pdf(&p["payload"]));
             let navigation = navigation && !pdf_focus;
             let points: Vec<Value> = if pdf_focus {
@@ -777,6 +829,24 @@ mod selection_tests {
             vec![tail, first, later]
         );
     }
+    #[test]
+    fn distinct_facts_on_one_projected_page_survive_an_exact_duplicate() {
+        let mut a = point(7, "a", "sample.pdf", "rev");
+        a["payload"]["page"] = json!(1);
+        a["payload"]["pdf_page_view_schema"] = json!("les.pdf-page-view.v1");
+        a["payload"]["pdf_page_view"] = json!("Pressure and temperature");
+        a["payload"]["text"] = json!("Pressure 29 Pa");
+        let mut b = a.clone();
+        b["id"] = json!(8);
+        b["payload"]["text"] = json!("Temperature 17 C");
+        let mut duplicate = a.clone();
+        duplicate["id"] = json!(9);
+        assert_eq!(
+            reading_units(&[a.clone(), duplicate, b.clone()]),
+            vec![a, b]
+        );
+    }
+
     fn point(id: usize, dataset: &str, path: &str, revision: &str) -> Value {
         json!({"id":id,"payload":{"dataset_id":dataset,"file_name":path,"source_sha256":revision}})
     }
@@ -1043,8 +1113,9 @@ fn indexed_neighbors(mut points: Vec<Value>, hydrated: &Value) -> Vec<Value> {
             neighbours.push(point.clone());
         }
     }
-    let insertion = points.len().min(6);
-    points.splice(insertion..insertion, neighbours);
+    // Append neighbors AFTER direct hits so neighbor expansion only uses remaining
+    // budget and never evicts a lower-ranked direct hit (e.g. 7th hit).
+    points.extend(neighbours);
     points
 }
 

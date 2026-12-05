@@ -203,6 +203,17 @@ def test_native_library_visibility_pagination_and_create_permissions(gateway):
     documents = client.get(root, params={'dataset_id':'fixture', 'q':'ведомость #?', 'limit':1}).json()
     assert documents['total'] == 1 and documents['documents'][0]['file_size'] == 321
     assert 'source_path' not in documents['documents'][0]
+    identities = root + '/file-identities'
+    query = {'dataset_id':'fixture'}
+    assert client.get(identities, params=query, headers={'X-API-Key':'user-fixture'}).status_code == 403
+    assert 'source_path' not in client.get(identities, params=query).raise_for_status().json()['documents'][0]
+    with sqlite3.connect(database) as conn:
+        conn.execute('ALTER TABLE documents ADD COLUMN source_path TEXT')
+        conn.execute("UPDATE documents SET source_path='fixture/report.xlsx' WHERE id='public'")
+    public_row = client.get(root, params={**query,'include_identity':'true'}).raise_for_status().json()['documents'][0]
+    assert 'source_path' not in public_row
+    binding = client.get(identities, params=query).raise_for_status().json()['documents'][0]
+    assert binding['source_path'] == 'fixture/report.xlsx' and 'file_hash' not in binding
     assert client.get(root, params={'dataset_id':'fixture','offset':1}).json()['documents'] == []
     assert client.get(root, params={'dataset_id':'hidden'}).status_code == 404
     assert {n['id'] for n in client.get('/api/light/forest').json()['nodes']} == {
@@ -939,3 +950,25 @@ def test_invalid_native_startup_policy_never_starts_or_creates_database(tmp_path
         cwd=tmp_path,capture_output=True,timeout=10)
     assert result.returncode==1 and b'native_api_configuration_rejected' in result.stderr
     assert not (tmp_path/'never-created.db').exists()
+
+
+def test_folder_workspace_shares_origin_without_qdrant(gateway):
+    client, _, directory = gateway
+    folder = directory / 'Рабочая папка'
+    folder.mkdir()
+    original = folder / 'Проверка.txt'
+    original.write_text('Исходная высота 17 метров.', encoding='utf-8')
+    assert client.get('/folders/').status_code == 200
+    assert client.get('/folders/app.js').status_code == 200
+    renderer = client.get('/folders/forest3d.js').text
+    for module in ('three.module.min.js', 'OrbitControls.js'):
+        assert f"./vendor/{module}" in renderer
+        assert 'application/javascript' in client.get(f'/folders/vendor/{module}').headers['content-type']
+    assert 'https://' not in renderer
+    assert client.post('/folders/api/switch-root', json={'path':str(folder)}).status_code == 202
+    wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready')
+    hit = client.get('/folders/api/search', params={'q':'высота'}).json()['hits'][0]
+    original.write_text('Высота теперь 29 метров.', encoding='utf-8')
+    reply = client.post(f"/folders/api/file/{hit['id']}/ask", json={'question':'высота'})
+    assert '29 метров' in reply.json()['citations'][0]['text']
+    assert not (directory/'state/qdrant').exists()

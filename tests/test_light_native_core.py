@@ -96,3 +96,19 @@ def test_versioned_snowball_postings_find_word_forms_without_switching_legacy(na
         with pytest.raises(native_core.NativeCoreError, match='INDEX_SPARSE_STALE'):
             bm(action='search', database=database, revision='wrong-generation', terms=['том'], limit=5)
     assert analyze('ведомости', 'les.lexical.v2') == {'ведомос': 1}
+
+
+def test_compound_and_plain_hits_survive_in_the_same_postings(native, tmp_path):
+    database = str(tmp_path / 'mixed.sqlite')
+    def bm(action, **fields):
+        return native_core.required('bm25', request={'action': action, **fields})
+    handle = bm('begin', database=database)['handle']
+    points = []
+    for doc, term in [('plain', 'видеокамер'), ('compound', 'ip-видеокамера'), ('other', 'кабель')]:
+        points.append({'id': doc, 'terms': {term: 1}, 'payload': {
+            'dataset_id':'ds', 'file_name':doc, 'node_role':'evidence'}})
+    bm('put', handle=handle, points=points)
+    bm('commit', handle=handle, revision='mixed', expected_count=3)
+    hits = bm('search', database=database, revision='mixed', terms=['видеокамер'],
+              dataset_ids=['ds'], limit=5)['hits']
+    assert {hit[0] for hit in hits} == {'plain', 'compound'}

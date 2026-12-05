@@ -6,6 +6,7 @@ pub struct Config {
     pub state: PathBuf,
     pub skill_python: PathBuf,
     pub qdrant: PathBuf,
+    pub folders_only: bool,
     pub read_only: bool,
     pub parent_pipe: bool,
     pub browser: bool,
@@ -44,7 +45,12 @@ impl Config {
         while let Some(key) = args.next() {
             if matches!(
                 key.as_str(),
-                "--read-only" | "--parent-pipe" | "--browser" | "--native-api" | "--native-only"
+                "--folders-only"
+                    | "--read-only"
+                    | "--parent-pipe"
+                    | "--browser"
+                    | "--native-api"
+                    | "--native-only"
             ) {
                 if !flags.insert(key) {
                     return Err(Failure::new(
@@ -97,7 +103,12 @@ impl Config {
         };
         let root = path("--root")?;
         let state = path("--state")?;
-        let qdrant = path("--qdrant")?;
+        let folders_only = flags.contains("--folders-only");
+        let qdrant = if folders_only {
+            PathBuf::new()
+        } else {
+            path("--qdrant")?
+        };
         if values.contains_key("--python") {
             return Err(Failure::new(
                 "NATIVE_ONLY_PYTHON_ARGUMENT",
@@ -105,6 +116,12 @@ impl Config {
             ));
         }
         let edge_storage = values.remove("--edge-storage").map(PathBuf::from);
+        if folders_only && edge_storage.is_some() {
+            return Err(Failure::new(
+                "INDEX_MODE_CONFLICT",
+                "Выберите один режим хранения.",
+            ));
+        }
         if edge_storage
             .as_ref()
             .is_some_and(|p| !p.is_absolute() || p.is_file())
@@ -123,7 +140,7 @@ impl Config {
                 "Нативному запуску нужен интерфейс Svelte.",
             ));
         }
-        if !root.is_dir() || (edge_storage.is_none() && !qdrant.is_file()) {
+        if !root.is_dir() || (!folders_only && edge_storage.is_none() && !qdrant.is_file()) {
             return Err(Failure::new(
                 "RUNTIME_MISSING",
                 "В установке не хватает компонентов. Восстановите Лес; документы сохранятся.",
@@ -139,6 +156,7 @@ impl Config {
             state,
             skill_python,
             qdrant,
+            folders_only,
             read_only: flags.contains("--read-only"),
             parent_pipe: flags.contains("--parent-pipe"),
             browser: flags.contains("--browser"),
@@ -250,10 +268,25 @@ pub fn child_environment(
             readers.to_string_lossy().into_owned(),
         ));
     }
+    let parser = config.root.with_file_name("native").join(format!(
+        "parsers/les-document-parsers{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    if parser.is_file() {
+        result.push((
+            "LES_NATIVE_DOCUMENT_PARSERS".into(),
+            parser.to_string_lossy().into_owned(),
+        ));
+    }
     let native_api = config.native_api().to_string_lossy().into_owned();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        let pdfium = config.root.with_file_name("native").join("pdf/pdfium.dll");
+        let name = if cfg!(windows) {
+            "pdf/pdfium.dll"
+        } else {
+            "pdf/libpdfium.dylib"
+        };
+        let pdfium = config.root.with_file_name("native").join(name);
         if pdfium.is_file() {
             result.push((
                 "LES_NATIVE_PDFIUM".into(),

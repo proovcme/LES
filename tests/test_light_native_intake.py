@@ -1,5 +1,6 @@
 """Durable catalog/queue behavior across independent SQLite connections."""
 import os
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from tests.pdf_fixtures import write_pdf
 def test_registration_replays_only_uncommitted_files_and_preserves_ready_documents(tmp_path):
     database = tmp_path / "catalog.db"
     catalog = MetaDB(str(database))
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("INSERT INTO datasets(id,name) VALUES('ds','Набор')")
         connection.execute(
             "INSERT INTO documents(id,dataset_id,file_name,status,file_size,file_mtime,source_path,chunk_count) "
@@ -50,7 +51,7 @@ def test_registration_replays_only_uncommitted_files_and_preserves_ready_documen
     assert (resumed["processed"], resumed["recoveries"], resumed["reason_code"]) == (1, 1, "INTAKE_INTERRUPTED")
     assert [item["ordinal"] for item in call("batch", id=job_id)] == [1, 2]
     call("register", id=job_id, files=files[1:])
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         assert connection.execute(
             "SELECT status,chunk_count FROM documents WHERE id='known'"
         ).fetchone() == ("INDEXED", 9)
@@ -71,7 +72,7 @@ def test_registration_replays_only_uncommitted_files_and_preserves_ready_documen
     def process(index, attempts):
         visits.append((index, attempts))
         if index == 0:
-            with sqlite3.connect(database) as connection:
+            with closing(sqlite3.connect(database)) as connection, connection:
                 # Simulate a source being rebound while the first one is processed.
                 connection.execute("UPDATE documents SET source_path='replacement' WHERE file_name='Файл 2.pdf'")
         return 0
@@ -86,7 +87,7 @@ def test_registration_replays_only_uncommitted_files_and_preserves_ready_documen
     ], lambda index, attempts: manual.append((index, attempts)) or 0,
         dataset_id="ds") == {"attempted": 1, "interrupted": False}
     assert manual == [(0, 0), (1, 1)]
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("UPDATE documents SET source_path='source2' WHERE file_name='Файл 2.pdf'")
         connection.execute("UPDATE documents SET status='SKIPPED' WHERE file_name='Файл 1.pdf'")
         connection.execute("UPDATE documents SET status='INDEXED',chunk_count=0 WHERE file_name='Файл 2.pdf'")

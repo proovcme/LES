@@ -6,6 +6,8 @@ license-file = "../LICENSE"
 description = "Staged native LES API; route ownership is explicit"
 
 [dependencies]
+les-forest = { path = "../forest" }
+tower = { version = "=0.5.3", features = ["util"] }
 les-vector = { path = "../vector", optional = true }
 les-core = { path = "../core" }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "multipart"] }

@@ -191,7 +191,7 @@ impl Store {
         let filters = filters.clone();
         let revision = revision.clone();
         tokio::task::spawn_blocking(move||->Result<Value>{
-            let tokens=les_core::lexical::current(&[text])?;
+            let tokens=les_core::lexical::query(&text)?;
             let terms=tokens["documents"][0]["terms"].as_object().ok_or("INDEX_SPARSE_CONTRACT_INVALID")?.keys().cloned().collect::<Vec<_>>();
             if terms.is_empty(){return Ok(json!({"hits":[]}));}
             let mut query=json!({"action":"search","database":database,"revision":revision,"terms":terms,"limit":prefetch*if overview{2}else{1},

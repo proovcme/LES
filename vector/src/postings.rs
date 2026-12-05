@@ -46,7 +46,7 @@ impl Shard {
     }
     pub fn lexical_search(&self, text: &str, filters: &Value, limit: usize) -> Result<Value> {
         let stamp = self.generation()?;
-        let values = les_core::lexical::current(&[text.to_owned()])?;
+        let values = les_core::lexical::query(text)?;
         let terms = values["documents"][0]["terms"]
             .as_object()
             .ok_or("CORE_LEXICAL_RESPONSE_INVALID")?

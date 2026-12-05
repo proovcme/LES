@@ -1,0 +1,9 @@
+/target/
+/.les-forest/
+*.db
+*.db-*
+*.sqlite*
+__pycache__/
+.DS_Store
+/undo.json
+*.db.lock

@@ -287,6 +287,12 @@ fn reading_positions_seek_past_legacy_limits_and_reject_incomplete_ordinals() {
     std::fs::remove_file(db).unwrap();
 }
 
+#[cfg(test)]
+#[test]
+fn empty_publication_is_rejected_instead_of_marking_indexed_with_zero_chunks() {
+    assert_eq!(commit(&json!({}), 0), Err("INDEX_EMPTY_PUBLICATION"));
+}
+
 pub fn check_source(path: &Path, expected: &Value) -> Result<(), &'static str> {
     let actual = files::fingerprint(&json!({"path":path})).map_err(|_| CHANGED)?;
     if actual["sha256"] == expected["file_hash"] && actual["size"] == expected["file_size"] {
@@ -297,6 +303,9 @@ pub fn check_source(path: &Path, expected: &Value) -> Result<(), &'static str> {
 }
 
 pub fn commit(request: &Value, point_count: usize) -> Result<(), &'static str> {
+    if point_count == 0 {
+        return Err("INDEX_EMPTY_PUBLICATION");
+    }
     let mut conn = lexical_write::open(request)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)

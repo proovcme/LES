@@ -19,3 +19,6 @@ __pycache__/
 **/node_modules/
 /desktop/light/frontend/dist/
 .DS_Store
+/.les-forest/
+/forest/.les-forest/
+/desktop/light/src-tauri/gen/schemas/macOS-schema.json

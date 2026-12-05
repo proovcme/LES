@@ -1298,7 +1298,7 @@
         "tests/test_light_native_workbook.py",
         "tools/light_document_worker.py"
       ],
-      "lines": 536,
+      "lines": 534,
       "module": "backend.qdrant_nodes",
       "outbound": [
         "backend/__init__.py",
@@ -1762,6 +1762,66 @@
       ],
       "path": "backend/workspace_native.py",
       "status": "PRODUCT_REACHABLE"
+    },
+    {
+      "inbound": [],
+      "lines": 52,
+      "module": "docs.acceptance.search-coverage-970.probe",
+      "outbound": [],
+      "path": "docs/acceptance/search-coverage-970/probe.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 133,
+      "module": "forest.tests.browser_journey",
+      "outbound": [],
+      "path": "forest/tests/browser_journey.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 112,
+      "module": "forest.tests.native_browser_journey",
+      "outbound": [],
+      "path": "forest/tests/native_browser_journey.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 311,
+      "module": "forest.tests.test_forest",
+      "outbound": [],
+      "path": "forest/tests/test_forest.py",
+      "status": "TEST_OR_TOOL_ONLY"
+    },
+    {
+      "inbound": [],
+      "lines": 200,
+      "module": "forest.tools.les-embed",
+      "outbound": [],
+      "path": "forest/tools/les-embed.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 188,
+      "module": "forest.tools.les-llm",
+      "outbound": [],
+      "path": "forest/tools/les-llm.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 92,
+      "module": "installers.macos.package",
+      "outbound": [
+        "tools/build_light_frontend.py",
+        "tools/light_license_audit.py",
+        "tools/native_asset.py"
+      ],
+      "path": "installers/macos/package.py",
+      "status": "DORMANT_CANDIDATE"
     },
     {
       "inbound": [
@@ -3801,7 +3861,7 @@
         "tests/test_light_native_harness_loop.py",
         "tests/test_light_native_research.py"
       ],
-      "lines": 93,
+      "lines": 98,
       "module": "proxy.services.native_research_loop_service",
       "outbound": [
         "backend/native_core.py",
@@ -5757,7 +5817,7 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 941,
+      "lines": 974,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
@@ -5932,7 +5992,7 @@
     },
     {
       "inbound": [],
-      "lines": 98,
+      "lines": 114,
       "module": "tests.test_light_native_core",
       "outbound": [
         "backend/inference/lexical_tokens.py",
@@ -5944,7 +6004,7 @@
     },
     {
       "inbound": [],
-      "lines": 274,
+      "lines": 275,
       "module": "tests.test_light_native_dataset_reader",
       "outbound": [
         "backend/document_catalog.py",
@@ -6219,7 +6279,7 @@
     },
     {
       "inbound": [],
-      "lines": 117,
+      "lines": 118,
       "module": "tests.test_light_native_intake",
       "outbound": [
         "backend/document_catalog.py",
@@ -6382,7 +6442,7 @@
     },
     {
       "inbound": [],
-      "lines": 51,
+      "lines": 59,
       "module": "tests.test_light_native_parser_package",
       "outbound": [
         "tools/native_asset.py"
@@ -6543,7 +6603,7 @@
     },
     {
       "inbound": [],
-      "lines": 330,
+      "lines": 343,
       "module": "tests.test_light_native_runtime",
       "outbound": [
         "backend/light_processes.py",
@@ -7435,10 +7495,11 @@
     },
     {
       "inbound": [
+        "installers/macos/package.py",
         "tests/test_light_frontend_assets.py",
         "tools/build_light_package.py"
       ],
-      "lines": 126,
+      "lines": 128,
       "module": "tools.build_light_frontend",
       "outbound": [
         "tools/__init__.py"
@@ -7862,6 +7923,7 @@
     },
     {
       "inbound": [
+        "installers/macos/package.py",
         "tests/test_light_skill_python_asset.py",
         "tools/build_light_package.py"
       ],
@@ -7958,6 +8020,7 @@
     },
     {
       "inbound": [
+        "installers/macos/package.py",
         "tests/test_light_native_parser_package.py",
         "tools/build_light_package.py",
         "tools/build_native_api.py",
@@ -8089,13 +8152,13 @@
   "routes": [],
   "schema": "les.code-runtime-map.v1",
   "summary": {
-    "dormant_candidates": 0,
+    "dormant_candidates": 6,
     "parse_warnings": 0,
     "product_reachable": 100,
     "registered_api_routes": 0,
-    "test_or_tool_only": 371,
-    "tracked_python_files": 471,
-    "tracked_python_lines": 95474
+    "test_or_tool_only": 372,
+    "tracked_python_files": 478,
+    "tracked_python_lines": 96639
   },
   "warnings": []
 }
