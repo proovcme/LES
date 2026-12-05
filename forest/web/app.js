@@ -1137,16 +1137,44 @@ renderTable = function wrappedWithTopics(hits) {
 };
 
 // Unified LES RAG navigation & dataset bridge
+function resolveLesBaseUrl(configuredUrl) {
+  const raw = (configuredUrl || '').trim().replace(/\/+$/, '');
+  const curHost = window.location.hostname || '127.0.0.1';
+  const curProto = window.location.protocol || 'http:';
+  const isLocalHost = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+  if (!raw) {
+    return `${curProto}//${curHost}:8765`;
+  }
+  try {
+    const parsed = new URL(raw);
+    // If configured URL is loopback but user opened Forest via LAN/ZeroTier IP,
+    // rewrite host to match the current browser hostname so links work remotely.
+    if (isLocalHost(parsed.hostname) && !isLocalHost(curHost)) {
+      const portPart = parsed.port ? `:${parsed.port}` : '';
+      return `${curProto}//${curHost}${portPart}`;
+    }
+    return parsed.origin;
+  } catch (_) {
+    return `${curProto}//${curHost}:8765`;
+  }
+}
+
+function applyLesRoutes(baseUrl) {
+  document.querySelectorAll('[data-les-route]').forEach((a) => {
+    const route = a.getAttribute('data-les-route') || '/app/';
+    a.setAttribute('href', `${baseUrl}${route}`);
+  });
+}
+
+applyLesRoutes(resolveLesBaseUrl(''));
+
 async function loadRagContext() {
   try {
     const res = await fetch('/api/rag/context');
     if (!res.ok) return;
     const ctx = await res.json();
-    const base = (ctx.les_url || 'http://127.0.0.1:8765').replace(/\/+$/, '');
-    document.querySelectorAll('[data-les-route]').forEach((a) => {
-      const route = a.getAttribute('data-les-route') || '/app/';
-      a.setAttribute('href', `${base}${route}`);
-    });
+    const base = resolveLesBaseUrl(ctx.les_url);
+    applyLesRoutes(base);
 
     const sec = document.getElementById('rag-datasets-section');
     const list = document.getElementById('rag-datasets-list');
