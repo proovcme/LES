@@ -120,3 +120,7 @@ if ($Scenario -eq 'upgrade') {
     if ($restored.build_number -ne 914) { throw 'Rollback did not restore build 914.' }
     Invoke-InstalledLes { param($base) Read-SmokeSession $base $sessionId }
 }
+
+if ($Scenario -eq 'fresh') {
+    & "$PSScriptRoot/check-installed-desktop.ps1" -App $app
+}
