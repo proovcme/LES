@@ -168,6 +168,7 @@ pub fn run_full_index(
     progress: Arc<RwLock<IndexProgress>>,
     generation: Arc<AtomicU64>,
     my_gen: u64,
+    readers: crate::DocumentReaders,
 ) {
     let is_stale = || generation.load(Ordering::SeqCst) != my_gen;
 
@@ -274,7 +275,14 @@ pub fn run_full_index(
             (2.4 + ((size as f64).log2() - 9.0).max(0.0) * 0.58).clamp(2.4, 14.5)
         };
 
-        let text_status = if is_text_extractable(&ext) && size > 0 && size <= 30 * 1024 * 1024 {
+        let extract_limit = match ext.as_str() {
+            "pdf" if readers.pdf.is_some() => 512 * 1024 * 1024,
+            "dwg" if readers.dwg.is_some() => 1024 * 1024 * 1024,
+            "doc" if readers.legacy_word.is_some() => 100 * 1024 * 1024,
+            _ => 30 * 1024 * 1024,
+        };
+        let extractable = is_text_extractable(&ext) || ext == "doc" && readers.legacy_word.is_some();
+        let text_status = if extractable && size > 0 && size <= extract_limit {
             "pending".to_string()
         } else if has_ocr && is_ocr_image(&ext) && size >= 8 * 1024 && size <= 25 * 1024 * 1024 {
             "ocr_pending".to_string()
@@ -543,24 +551,27 @@ pub fn run_full_index(
         if is_stale() {
             return;
         }
-        let results: Vec<(TextBatchItem, Option<[f32; VEC_DIM]>)> = chunk
-            .par_iter()
-            .map(|pf| {
-                let item = extract_file_text(pf.id, Path::new(&pf.path), &pf.ext);
-                let vec = if !item.content.is_empty() {
-                    Some(embed_document(
-                        &pf.name,
-                        &pf.rel_path,
-                        &pf.grove,
-                        &pf.species,
-                        &item.content,
-                    ))
-                } else {
-                    None
-                };
-                (item, vec)
-            })
-            .collect();
+        let extract = |pf: &PendingFile| {
+            let item = extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers);
+            let vec = (!item.content.is_empty()).then(|| {
+                embed_document(&pf.name, &pf.rel_path, &pf.grove, &pf.species, &item.content)
+            });
+            (item, vec)
+        };
+        // The native format worker owns one session. Parallel submissions to it
+        // spend their per-file timeout waiting behind unrelated drawings.
+        let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter().partition(|file| {
+            match file.ext.as_str() {
+                "dwg" => readers.dwg.is_some(),
+                "doc" => readers.legacy_word.is_some(),
+                _ => false,
+            }
+        });
+        let mut results: Vec<_> = parallel.into_par_iter().map(extract).collect();
+        results.extend(serial.into_iter().take_while(|_| !is_stale()).map(extract));
+        if is_stale() {
+            return;
+        }
 
         let items: Vec<TextBatchItem> = results.iter().map(|(it, _)| TextBatchItem {
             id: it.id,
@@ -1210,16 +1221,22 @@ fn normalize_version_stem(filename: &str) -> String {
     kept.join("_")
 }
 
-pub(crate) fn extract_file_text(id: i64, path: &Path, ext: &str) -> TextBatchItem {
+pub(crate) fn extract_file_text(
+    id: i64,
+    path: &Path,
+    ext: &str,
+    readers: crate::DocumentReaders,
+) -> TextBatchItem {
     let extracted: Result<String, ()> = std::panic::catch_unwind(|| match ext {
-        "dwg" => engineering::extract_dwg(path),
+        "dwg" => readers.dwg.unwrap_or(engineering::extract_dwg)(path),
         "dxf" => engineering::extract_dxf(path),
         "ifc" => engineering::extract_ifc(path),
         "rvt" => engineering::extract_rvt(path),
         "docx" => extract_zip_xml_text(path, "word/document.xml"),
+        "doc" => readers.legacy_word.ok_or(())?(path),
         "pptx" => extract_pptx_text(path),
         "xlsx" | "xls" | "xlsb" | "ods" => extract_excel_text(path),
-        "pdf" => extract_pdf_text(path),
+        "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
         _ => extract_plain_text(path),
     })
     .unwrap_or(Err(()));
@@ -1235,7 +1252,12 @@ pub(crate) fn extract_file_text(id: i64, path: &Path, ext: &str) -> TextBatchIte
                     preview: String::new(),
                 }
             } else {
-                let capped = truncate_chars(trimmed, 80_000);
+                let capped = if ext == "pdf" && readers.pdf.is_some() {
+                    // The native PDF reader already bounds its UTF-8 output.
+                    trimmed.to_owned()
+                } else {
+                    truncate_chars(trimmed, 80_000)
+                };
                 let preview = build_smart_summary(ext, &capped);
                 TextBatchItem {
                     id,

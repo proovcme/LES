@@ -23,6 +23,7 @@ use crate::semantic::{NeuralIndex, VectorIndex};
 
 pub struct AppState {
     pub empty_root: Option<PathBuf>,
+    pub readers: crate::DocumentReaders,
     pub _lease: std::fs::File,
     pub index_worker: Arc<Mutex<()>>,
     pub root: Arc<RwLock<PathBuf>>,
@@ -208,18 +209,16 @@ async fn api_search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchQuery>,
 ) -> Result<Json<crate::model::SearchResponse>, StatusCode> {
-    let (_root, conn) = current_catalog(&state)?;
-    let vectors = state.vectors.read().unwrap();
-    let neural = state.neural.read().unwrap();
-    let resp = db::search_files(
-        &conn,
-        &vectors,
-        &neural,
-        &state.embedder,
-        &params,
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(resp))
+    tokio::task::spawn_blocking(move || {
+        let (_root, conn) = current_catalog(&state)?;
+        let vectors = state.vectors.read().unwrap();
+        let neural = state.neural.read().unwrap();
+        db::search_files(&conn, &vectors, &neural, &state.embedder, &params)
+            .map(Json)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
 async fn api_file_detail(
@@ -491,7 +490,8 @@ async fn api_file_ask(
 
     let ext = detail.file.ext.clone();
     let source_size = std::fs::metadata(&safe_path).map_err(|_| (StatusCode::NOT_FOUND, "Оригинал недоступен".to_string()))?.len();
-    let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &safe_path, &ext))
+    let readers = state.readers;
+    let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &safe_path, &ext, readers))
         .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Не удалось прочитать файл".to_string()))?;
     let full_text = extracted.content;
     let citations = build_ask_passages(&full_text, &question, !state.llm.is_available());
@@ -567,11 +567,12 @@ pub fn spawn_reindex(state: &Arc<AppState>, root: PathBuf) {
     let progress = state.progress.clone();
     let generation = state.generation.clone();
     let worker = state.index_worker.clone();
+    let readers = state.readers;
     std::thread::spawn(move || {
         let _only_writer = worker.lock().unwrap();
         if generation.load(Ordering::SeqCst) != next_gen { return; }
         indexer::run_full_index(
-            root, db_conn, vectors, neural, embedder, llm, semantic_enabled, progress, generation, next_gen,
+            root, db_conn, vectors, neural, embedder, llm, semantic_enabled, progress, generation, next_gen, readers,
         );
     });
 }

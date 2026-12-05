@@ -421,7 +421,8 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
         file,
         length: metadata.len(),
     };
-    let parser_hash = if options["kind"] != "source_preview" && crate::document_parser::enabled()? {
+    let light_read = matches!(options["kind"].as_str(), Some("source_preview" | "folder_text"));
+    let parser_hash = if !light_read && crate::document_parser::enabled()? {
         Some(les_core::pdf_source::fingerprint(&mut input.file)?)
     } else {
         None
@@ -490,6 +491,7 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
             read_page(pdf, document, options, parser_hash.as_deref(), ocr.as_ref())
         }
         Some("source_preview") => preview::render(pdf, document, options),
+        Some("folder_text") => folder_text(pdf, document),
         _ => read_pages(
             pdf,
             document,
@@ -512,6 +514,61 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
         }
         value
     })
+}
+
+fn folder_text(
+    pdf: &dyn PdfiumLibraryBindings,
+    document: FPDF_DOCUMENT,
+) -> Result<Value, &'static str> {
+    const TEXT_BYTES: usize = 2 * 1024 * 1024;
+    let count = unsafe { pdf.FPDF_GetPageCount(document) };
+    if !(0..=10_000).contains(&count) {
+        return Err("PDF_PAGE_LIMIT");
+    }
+
+    let mut text = String::new();
+    let mut page_error = false;
+    for index in 0..count {
+        let page = unsafe { pdf.FPDF_LoadPage(document, index) };
+        if page.is_null() {
+            page_error = true;
+            continue;
+        }
+        let result = page_text(pdf, page, false);
+        unsafe { pdf.FPDF_ClosePage(page) };
+        let Ok((value, _)) = result else {
+            page_error = true;
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        let available = TEXT_BYTES - text.len();
+        if value.len() >= available {
+            let mut end = available;
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.push_str(&value[..end]);
+            break;
+        }
+        text.push_str(&value);
+        text.push('\n');
+        if text.len() == TEXT_BYTES {
+            break;
+        }
+    }
+    if text.is_empty() && page_error {
+        return Err("PDF_TEXT_UNAVAILABLE");
+    }
+    Ok(json!({"text": text}))
+}
+
+pub(crate) fn read_folder_text(path: &Path) -> Result<String, ()> {
+    worker_source(json!({"kind":"folder_text","path":path}))
+        .ok()
+        .and_then(|value| value["text"].as_str().map(str::to_owned))
+        .ok_or(())
 }
 
 fn read_page(

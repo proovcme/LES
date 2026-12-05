@@ -10,7 +10,7 @@ mod organizer;
 mod rag_bridge;
 mod semantic;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -21,6 +21,15 @@ use crate::neural::NeuralEmbedder;
 use crate::rag_bridge::RagBridge;
 use crate::semantic::{NeuralIndex, VectorIndex};
 
+pub type TextReader = fn(&Path) -> Result<String, ()>;
+
+#[derive(Clone, Copy, Default)]
+pub struct DocumentReaders {
+    pub pdf: Option<TextReader>,
+    pub dwg: Option<TextReader>,
+    pub legacy_word: Option<TextReader>,
+}
+
 pub fn router(
     root: PathBuf,
     db_path: PathBuf,
@@ -28,6 +37,20 @@ pub fn router(
     les_db: Option<PathBuf>,
     semantic_auto: bool,
     native: bool,
+) -> Result<axum::Router, Box<dyn std::error::Error + Send + Sync>> {
+    router_with_readers(
+        root, db_path, les_url, les_db, semantic_auto, native, DocumentReaders::default(),
+    )
+}
+
+pub fn router_with_readers(
+    root: PathBuf,
+    db_path: PathBuf,
+    les_url: Option<String>,
+    les_db: Option<PathBuf>,
+    semantic_auto: bool,
+    native: bool,
+    readers: DocumentReaders,
 ) -> Result<axum::Router, Box<dyn std::error::Error + Send + Sync>> {
     let root = root.canonicalize()?;
     if let Some(parent) = db_path.parent() {
@@ -101,6 +124,7 @@ pub fn router(
         progress,
         generation,
         empty_root,
+        readers,
         _lease: lease,
         index_worker: Arc::new(Mutex::new(())),
     });

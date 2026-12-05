@@ -6,9 +6,26 @@ use axum::{
     response::Response,
     Router,
 };
+use serde_json::json;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
+
+fn read_document_text(path: &Path) -> Result<String, ()> {
+    let program = std::env::current_exe().map_err(|_| ())?;
+    let reply = les_core::run_native_documents(&json!({
+        "schema": "les.worker-host.v1",
+        "program": program,
+        "directory": program.parent(),
+        "args": ["--serve-document-formats"],
+        "context": "les.format-dispatch.v1",
+        "timeout_ms": 120_000,
+        "input": {"schema": "les.document-convert.v1", "path": path}
+    }))
+    .map_err(|_| ())?;
+    reply["result"]["value"]["text"].as_str().map(str::to_owned).ok_or(())
+}
 
 pub fn routes(context: Arc<Context>) -> Router {
     let workspace = Arc::new(OnceCell::<Router>::new());
@@ -28,13 +45,23 @@ pub fn routes(context: Arc<Context>) -> Router {
                     let storage = context.state_root.join("storage/folder-workspace");
                     let empty = storage.join("empty");
                     std::fs::create_dir_all(&empty)?;
-                    les_forest::router(
+                    let readers = les_forest::DocumentReaders {
+                        pdf: std::env::var_os("LES_NATIVE_PDFIUM")
+                            .filter(|path| Path::new(path).is_file())
+                            .map(|_| crate::pdf_text::read_folder_text as les_forest::TextReader),
+                        dwg: std::env::var_os("LES_ENGINEERING_READERS")
+                            .filter(|root| Path::new(root).join("reader-receipt.json").is_file())
+                            .map(|_| read_document_text as les_forest::TextReader),
+                        legacy_word: cfg!(windows).then_some(read_document_text as les_forest::TextReader),
+                    };
+                    les_forest::router_with_readers(
                         empty,
                         storage.join("index.sqlite"),
                         Some(format!("http://127.0.0.1:{}", context.listen_port)),
                         Some(context.database.clone()),
                         false,
                         true,
+                        readers,
                     )
                 })
                 .await;
