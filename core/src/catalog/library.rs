@@ -1,5 +1,5 @@
 //! User-visible document inventory. No source file I/O, models, or index mutation.
-use super::{integer, rows, table, text, trim, Args};
+use super::{columns, integer, rows, table, text, trim, Args};
 use crate::workspace::{Failure, Result};
 use rusqlite::{functions::FunctionFlags, params, Connection};
 use serde_json::{json, Value};
@@ -138,14 +138,24 @@ fn documents(conn: &Connection, args: &Args) -> Result<Value> {
         return Ok(json!({"dataset_id":id,"limit":limit,"offset":offset,
             "total":total,"documents":[]}));
     }
+    let mut identity = String::new();
+    if args.get("include_identity").and_then(Value::as_bool) == Some(true) {
+        let available = columns(conn, "documents")?;
+        for column in ["file_hash", "source_path"] {
+            if available.iter().any(|name| name == column) {
+                identity.push_str(&format!(", COALESCE({column}, '') AS {column}"));
+            }
+        }
+    }
     let items = rows(
         conn,
-        "SELECT id, dataset_id, file_name, COALESCE(status,'') AS status, file_size,
-        COALESCE(chunk_count,0) AS chunk_count, COALESCE(file_hash,'') AS file_hash,
-        COALESCE(source_path,'') AS source_path FROM documents WHERE dataset_id=?1
+        &format!(
+            "SELECT id, dataset_id, file_name, COALESCE(status,'') AS status, file_size,
+        COALESCE(chunk_count,0) AS chunk_count{identity} FROM documents WHERE dataset_id=?1
         AND les_visible_document(file_name) AND (?2='' OR les_name_matches(file_name,?2))
         AND (?5='[]' OR file_name IN (SELECT value FROM json_each(?5)))
-        ORDER BY lower(file_name),id LIMIT ?3 OFFSET ?4",
+        ORDER BY lower(file_name),id LIMIT ?3 OFFSET ?4"
+        ),
         params![id, q, limit, offset, file_filter],
     )?;
     Ok(json!({"dataset_id":id,"limit":limit,"offset":offset,"total":total,"documents":items}))
@@ -278,7 +288,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let args = json!({"dataset_id": "ds_a", "q": "Отчёт.pdf", "limit": 25, "offset": 0});
+        let args = json!({"dataset_id": "ds_a", "q": "Отчёт.pdf", "limit": 25, "offset": 0, "include_identity":true});
         let res = documents(&conn, args.as_object().unwrap()).unwrap();
         let docs = res["documents"].as_array().unwrap();
         assert_eq!(docs.len(), 1);

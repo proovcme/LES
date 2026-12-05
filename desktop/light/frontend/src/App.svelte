@@ -145,7 +145,7 @@
     for (const ds of workspace.datasets) {
       try {
         const params = new URLSearchParams({ dataset_id: ds.id, q: searchTerm, offset: '0', limit: '50' });
-        const page = await request<{ documents: LibraryDoc[] }>(`/api/light/library?${params}`);
+        const page = await request<{ documents: LibraryDoc[] }>(`/api/light/library/file-identities?${params}`);
         for (const doc of page.documents || []) {
           const docSrc = norm(doc.source_path || '');
           const docHash = (doc.file_hash || '').trim().toLowerCase();

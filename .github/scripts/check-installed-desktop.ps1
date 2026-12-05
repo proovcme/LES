@@ -39,10 +39,12 @@ foreach ($mode in 'folders', 'qdrant') {
         $null = Invoke-WebRequest "$origin/folders/api/switch-root" -Method Post -Headers $headers -ContentType 'application/json' -Body (@{path=$folder} | ConvertTo-Json)
         $deadline = [datetime]::UtcNow.AddSeconds(30)
         do {
-            $hits = (Invoke-RestMethod "$origin/folders/api/search?q=pressure" -TimeoutSec 10).hits
-            if ($hits.Count) { break }
+            $catalog = Invoke-RestMethod "$origin/folders/api/status" -TimeoutSec 10
+            if ($catalog.phase -eq 'ready') { break }
             Start-Sleep -Milliseconds 400
         } while ([datetime]::UtcNow -lt $deadline)
+        if ($catalog.phase -ne 'ready') { throw "Folder did not finish indexing in $mode." }
+        $hits = (Invoke-RestMethod "$origin/folders/api/search?q=pressure" -TimeoutSec 10).hits
         if ($hits.Count -ne 1 -or $hits[0].name -ne 'Revision.txt') { throw "Installed search missed the document in $mode." }
         Set-Content -LiteralPath $source -Value 'Pressure is 29 Pa.' -Encoding utf8
         $quote = Invoke-RestMethod "$origin/folders/api/file/$($hits[0].id)/ask" -Method Post -Headers $headers -ContentType 'application/json' -Body '{"question":"pressure"}'

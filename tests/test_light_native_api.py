@@ -203,6 +203,17 @@ def test_native_library_visibility_pagination_and_create_permissions(gateway):
     documents = client.get(root, params={'dataset_id':'fixture', 'q':'ведомость #?', 'limit':1}).json()
     assert documents['total'] == 1 and documents['documents'][0]['file_size'] == 321
     assert 'source_path' not in documents['documents'][0]
+    identities = root + '/file-identities'
+    query = {'dataset_id':'fixture'}
+    assert client.get(identities, params=query, headers={'X-API-Key':'user-fixture'}).status_code == 403
+    assert 'source_path' not in client.get(identities, params=query).raise_for_status().json()['documents'][0]
+    with sqlite3.connect(database) as conn:
+        conn.execute('ALTER TABLE documents ADD COLUMN source_path TEXT')
+        conn.execute("UPDATE documents SET source_path='fixture/report.xlsx' WHERE id='public'")
+    public_row = client.get(root, params={**query,'include_identity':'true'}).raise_for_status().json()['documents'][0]
+    assert 'source_path' not in public_row
+    binding = client.get(identities, params=query).raise_for_status().json()['documents'][0]
+    assert binding['source_path'] == 'fixture/report.xlsx' and 'file_hash' not in binding
     assert client.get(root, params={'dataset_id':'fixture','offset':1}).json()['documents'] == []
     assert client.get(root, params={'dataset_id':'hidden'}).status_code == 404
     assert {n['id'] for n in client.get('/api/light/forest').json()['nodes']} == {

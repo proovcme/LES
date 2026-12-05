@@ -4,6 +4,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::{sync::Arc, time::Duration};
 
+const FILE_IDENTITIES: &str = "/api/light/library/file-identities";
 const FOLDER_WATCHES: &str = "/api/light/folder-watches";
 
 pub fn handles(method: &str, path: &str) -> bool {
@@ -11,7 +12,11 @@ pub fn handles(method: &str, path: &str) -> bool {
         (method, path),
         (
             "GET",
-            "/api/light/library" | "/api/light/forest" | "/api/light/intake" | FOLDER_WATCHES
+            "/api/light/library"
+                | FILE_IDENTITIES
+                | "/api/light/forest"
+                | "/api/light/intake"
+                | FOLDER_WATCHES
         ) | (
             "POST",
             "/api/rag/datasets" | "/api/light/intake" | FOLDER_WATCHES
@@ -24,7 +29,7 @@ pub async fn handle(context: Arc<Context>, request: Request) -> Response {
     let cors = match auth::authorize(
         &context,
         request.headers(),
-        write || request.uri().path() == FOLDER_WATCHES,
+        write || matches!(request.uri().path(), FOLDER_WATCHES | FILE_IDENTITIES),
     )
     .await
     {
@@ -114,7 +119,16 @@ async fn dispatch(context: Arc<Context>, request: Request, write: bool) -> Respo
         "job_get"
     } else if uri.path() == "/api/light/forest" {
         "library_forest"
+    } else if uri.path() == FILE_IDENTITIES && !args.contains_key("dataset_id") {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Укажите набор документов.",
+        );
     } else if args.contains_key("dataset_id") {
+        args.insert(
+            "include_identity".into(),
+            (uri.path() == FILE_IDENTITIES).into(),
+        );
         for key in ["limit", "offset"] {
             if let Some(value) = args.get_mut(key) {
                 let Some(number) = value.as_str().and_then(|s| s.parse::<i64>().ok()) else {
