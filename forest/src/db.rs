@@ -23,6 +23,8 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
         PRAGMA temp_store = MEMORY;
         PRAGMA cache_size = -32000;
 
+        CREATE TABLE IF NOT EXISTS workspace_folder(singleton INTEGER PRIMARY KEY CHECK(singleton=1), path TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS semantic_roots(path TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS organize_log (
             sequence INTEGER PRIMARY KEY, id INTEGER UNIQUE NOT NULL, batch INTEGER NOT NULL, root TEXT NOT NULL,
             src TEXT NOT NULL, dst TEXT NOT NULL, digest TEXT NOT NULL,
@@ -275,12 +277,11 @@ pub struct PendingFile {
     pub grove: String,
     pub species: String,
     pub ext: String,
-    pub size: u64,
 }
 
 pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<PendingFile>> {
     let mut stmt = conn.prepare(
-        "SELECT id, path, name, rel_path, grove, species, ext, size
+        "SELECT id, path, name, rel_path, grove, species, ext
          FROM files WHERE text_status = ?1 ORDER BY size ASC",
     )?;
     let rows = stmt.query_map(params![status], |r| {
@@ -292,7 +293,6 @@ pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<Pen
             grove: r.get(4)?,
             species: r.get(5)?,
             ext: r.get(6)?,
-            size: r.get::<_, i64>(7)? as u64,
         })
     })?;
     let mut out = Vec::new();
@@ -355,7 +355,7 @@ pub fn load_long_doc_chunks(conn: &Connection) -> Result<Vec<(i64, String, Strin
 
 pub fn load_forest_trees(conn: &Connection) -> Result<Vec<ForestCompactTree>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, grove, species, ext, size, mtime, dup_count, version_count, x, z, sx, sz, height, freshness, text_status
+        "SELECT id, name, grove, species, ext, size, mtime, dup_count, version_count, x, z, sx, sz, height, freshness, text_status, dir_rel
          FROM files ORDER BY id ASC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -376,6 +376,7 @@ pub fn load_forest_trees(conn: &Connection) -> Result<Vec<ForestCompactTree>> {
             h: r.get::<_, f64>(13)? as f32,
             f: r.get::<_, f64>(14)? as f32,
             ts: r.get(15)?,
+            dir: r.get(16)?,
         })
     })?;
     let mut out = Vec::new();
@@ -511,30 +512,43 @@ pub fn search_files(
     vectors: &VectorIndex,
     neural: &NeuralIndex,
     embedder: &NeuralEmbedder,
-    query: &str,
-    species: Option<&str>,
-    grove: Option<&str>,
-    only_dups: bool,
-    limit: usize,
+    options: &crate::model::SearchQuery,
 ) -> Result<SearchResponse> {
     let start = Instant::now();
+    let query = &options.q;
     let trimmed = query.trim();
-    let limit = limit.clamp(1, 500);
-
+    let only_dups = matches!(options.dups.as_deref(), Some("1" | "true"));
+    let collapse = options.dups.as_deref() == Some("collapse");
+    let limit = if options.all == Some(true) {
+        conn.query_row("SELECT COUNT(*) FROM files", [], |row| row.get::<_, i64>(0))? as usize
+    } else { options.limit.unwrap_or(250).clamp(1, 500) };
+    // Use the same parameterized scope for browsing, FTS and vector candidates.
+    let filters = serde_json::to_string(options).expect("serializable search options");
+    let mut clauses = vec!["?1 IS NOT NULL"];
+    if options.species.is_some() { clauses.push("f.species=json_extract(?1,'$.species')"); }
+    if options.grove.is_some() { clauses.push("f.grove=json_extract(?1,'$.grove')"); }
+    if options.folder.is_some() {
+        clauses.push("instr(replace(f.dir_rel,char(92),'/') || '/', json_extract(?1,'$.folder') || '/')=1");
+    }
+    if options.topic.is_some() {
+        clauses.push("EXISTS (SELECT 1 FROM semantic_groves g WHERE g.label=json_extract(?1,'$.topic')
+            AND NOT EXISTS (SELECT 1 FROM semantic_groves n WHERE
+            ((f.sx-n.x)*(f.sx-n.x)+(f.sz-n.z)*(f.sz-n.z)) < ((f.sx-g.x)*(f.sx-g.x)+(f.sz-g.z)*(f.sz-g.z))))");
+    }
+    if options.min_size.is_some() { clauses.push("f.size>=json_extract(?1,'$.min_size')"); }
+    if options.after.is_some() { clauses.push("f.mtime>=json_extract(?1,'$.after')"); }
+    if options.before.is_some() { clauses.push("f.mtime<json_extract(?1,'$.before')"); }
+    if options.versions == Some(true) { clauses.push("f.version_count>1"); }
+    if only_dups { clauses.push("f.dup_count>1"); }
+    let has_filters = clauses.len() > 1;
+    let scope = clauses.join(" AND ");
     if trimmed.is_empty() {
-        let mut where_parts = vec!["1=1".to_string()];
-        if let Some(sp) = species.filter(|s| !s.is_empty()) {
-            where_parts.push(format!("species = '{}'", sp.replace('\'', "''")));
+        let mut where_sql = scope.clone();
+        if collapse {
+            where_sql = format!("id IN (SELECT MIN(f.id) FROM files f WHERE {where_sql} GROUP BY COALESCE(hash, id))");
         }
-        if let Some(gr) = grove.filter(|s| !s.is_empty()) {
-            where_parts.push(format!("grove = '{}'", gr.replace('\'', "''")));
-        }
-        if only_dups {
-            where_parts.push("dup_count > 1".to_string());
-        }
-        let where_sql = where_parts.join(" AND ");
-        let count_sql = format!("SELECT COUNT(*) FROM files WHERE {}", where_sql);
-        let total = conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0))? as usize;
+        let count_sql = format!("SELECT COUNT(*) FROM files f WHERE {}", where_sql);
+        let total = conn.query_row(&count_sql, [&filters], |r| r.get::<_, i64>(0))? as usize;
 
         let order_sql = if only_dups {
             "dup_count DESC, size DESC"
@@ -544,12 +558,12 @@ pub fn search_files(
         let sql = format!(
             "SELECT id, name, rel_path, grove, ext, species, size, mtime, dup_count, version_count, is_latest_version,
                     x, z, sx, sz, height, snippet_preview, text_status
-             FROM files WHERE {} ORDER BY {} LIMIT {}",
+             FROM files f WHERE {} ORDER BY {}, id LIMIT {}",
             where_sql, order_sql, limit
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut hits = Vec::new();
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([&filters], |r| {
             Ok(SearchHit {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -585,25 +599,11 @@ pub fn search_files(
     }
 
     // 1. Build optional filter set for vector search if filters are active
-    let has_filters = species.is_some_and(|s| !s.is_empty())
-        || grove.is_some_and(|s| !s.is_empty())
-        || only_dups;
-
-    let mut extra_where = String::new();
-    if let Some(sp) = species.filter(|s| !s.is_empty()) {
-        extra_where.push_str(&format!(" AND f.species = '{}'", sp.replace('\'', "''")));
-    }
-    if let Some(gr) = grove.filter(|s| !s.is_empty()) {
-        extra_where.push_str(&format!(" AND f.grove = '{}'", gr.replace('\'', "''")));
-    }
-    if only_dups {
-        extra_where.push_str(" AND f.dup_count > 1");
-    }
-
+    let extra_where = format!(" AND {scope}");
     let allowed_set: Option<HashSet<i64>> = if has_filters {
         let sql = format!("SELECT f.id FROM files f WHERE 1=1{}", extra_where);
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        let rows = stmt.query_map([&filters], |r| r.get::<_, i64>(0))?;
         let mut set = HashSet::new();
         for r in rows {
             set.insert(r?);
@@ -615,15 +615,25 @@ pub fn search_files(
 
     // 2. BM25 Exact / Prefix FTS5 search
     let mut bm25_hits: HashMap<i64, (usize, SearchHit)> = HashMap::new();
+    // Extra copies cannot consume a result slot before the best matching name is chosen.
+    let mut groups = HashMap::<i64, String>::new();
+    if collapse {
+        let mut rows = conn.prepare("SELECT id, hash FROM files WHERE dup_count > 1 AND hash IS NOT NULL")?;
+        for entry in rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (id, hash) = entry?;
+            groups.insert(id, hash);
+        }
+    }
+    let candidate_limit = limit + groups.len();
     let fts_q = build_fts_query(trimmed);
     let mut fts_total = 0usize;
     if !fts_q.is_empty() {
         let count_sql = format!(
-            "SELECT COUNT(*) FROM files_fts JOIN files f ON f.id = files_fts.rowid WHERE files_fts MATCH ?1{}",
-            extra_where
+            "SELECT COUNT({}) FROM files_fts JOIN files f ON f.id = files_fts.rowid WHERE files_fts MATCH ?2{}",
+            if collapse { "DISTINCT COALESCE(f.hash, f.id)" } else { "*" }, extra_where
         );
         fts_total = conn
-            .query_row(&count_sql, params![fts_q], |r| r.get::<_, i64>(0))
+            .query_row(&count_sql, params![filters, fts_q], |r| r.get::<_, i64>(0))
             .unwrap_or(0) as usize;
 
         let sql = format!(
@@ -635,14 +645,14 @@ pub fn search_files(
                     f.text_status
              FROM files_fts
              JOIN files f ON f.id = files_fts.rowid
-             WHERE files_fts MATCH ?1{}
-             ORDER BY score DESC
+             WHERE files_fts MATCH ?2{}
+             ORDER BY score DESC, f.id ASC
              LIMIT {}",
             extra_where,
-            limit
+            candidate_limit
         );
         if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map(params![fts_q], |r| {
+            if let Ok(rows) = stmt.query_map(params![filters, fts_q], |r| {
                 Ok(SearchHit {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -685,11 +695,11 @@ pub fn search_files(
                 d if d >= 768 => 0.72,
                 _ => 0.78,
             };
-            neural.search(&q_i8, allowed_set.as_ref(), limit, min_sim)
+            neural.search(&q_i8, allowed_set.as_ref(), candidate_limit, min_sim)
         } else {
             let q_vec = embed_query(trimmed);
             vectors
-                .search(&q_vec, allowed_set.as_ref(), limit, 0.24)
+                .search(&q_vec, allowed_set.as_ref(), candidate_limit, 0.24)
                 .into_iter()
                 .map(|(id, sim)| (id, sim, None))
                 .collect()
@@ -697,7 +707,7 @@ pub fn search_files(
     } else {
         let q_vec = embed_query(trimmed);
         vectors
-            .search(&q_vec, allowed_set.as_ref(), limit, 0.24)
+            .search(&q_vec, allowed_set.as_ref(), candidate_limit, 0.24)
             .into_iter()
             .map(|(id, sim)| (id, sim, None))
             .collect()
@@ -743,8 +753,12 @@ pub fn search_files(
     fused.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.id.cmp(&b.id))
     });
+    if collapse {
+        let mut seen = HashSet::new();
+        fused.retain(|hit| groups.get(&hit.id).is_none_or(|hash| seen.insert(hash)));
+    }
     let total = fts_total.max(fused.len());
     fused.truncate(limit);
 

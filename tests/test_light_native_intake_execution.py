@@ -108,14 +108,14 @@ def test_native_configuration_pins_real_tokenizer_and_rejects_modified_asset(tmp
 def test_intake_retries_only_due_failures_in_its_own_manifest(tmp_path):
     if not os.getenv('LES_CORE_LIBRARY'):pytest.skip('Build native core')
     database=tmp_path/'meta.db';MetaDB(str(database))
-    with sqlite3.connect(database) as db:db.execute("INSERT INTO datasets(id,name) VALUES('ds','Retry scope')")
+    with closing(sqlite3.connect(database)) as db, db:db.execute("INSERT INTO datasets(id,name) VALUES('ds','Retry scope')")
     job=catalog_call(database,'intake_enqueue',root='source',dataset_id='ds',parse_limit=5)['id']
     catalog_call(database,'intake_claim')
     files=[{'file_name':name,'source_path':name} for name in ['due.txt','later.txt','permanent.txt','rebound.txt']]
     catalog_call(database,'intake_manifest',id=job,root='source',files=files)
     batch=catalog_call(database,'intake_batch',id=job)
     catalog_call(database,'intake_register',id=job,files=[{**file,'file_size':10,'file_mtime':1.} for file in batch])
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("UPDATE documents SET status='ERROR',retryable=1,retry_after=0,parse_attempts=1,error_code='WORKER_TIMEOUT',last_error='Cause remains visible'")
         db.execute("UPDATE documents SET retry_after=9999999999 WHERE file_name='later.txt'")
         db.execute("UPDATE documents SET retryable=0 WHERE file_name='permanent.txt'")
@@ -123,7 +123,7 @@ def test_intake_retries_only_due_failures_in_its_own_manifest(tmp_path):
         db.execute("INSERT INTO documents(id,dataset_id,file_name,status,source_path,retryable,retry_after) VALUES('unowned','ds','other.txt','ERROR','other.txt',1,0)")
     assert catalog_call(database,'intake_retry_due',id=job)=={'retried':1}
     assert catalog_call(database,'intake_index_batch',id=job)==[{'file_name':'due.txt','source_path':'due.txt'}]
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         assert db.execute("SELECT parse_attempts,last_error FROM documents WHERE file_name='due.txt'").fetchone()==(1,'Cause remains visible')
         assert db.execute("SELECT count(*) FROM documents WHERE status='ERROR'").fetchone()==(4,)
 

@@ -318,7 +318,7 @@ pub fn run_full_index(
     // Fast exact duplicate detection
     let mut size_buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     for (idx, f) in raw_files.iter().enumerate() {
-        if f.size > 0 && f.size <= 250 * 1024 * 1024 {
+        if f.size > 0 {
             size_buckets.entry(f.size).or_default().push(idx);
         }
     }
@@ -351,7 +351,7 @@ pub fn run_full_index(
             let file_size = raw_files[indices[0]].size;
             dup_files += indices.len();
             dup_wasted_bytes += file_size * (indices.len() as u64 - 1);
-            let group_id = h[..12].to_string();
+            let group_id = h;
             for idx in indices {
                 raw_files[idx].dup_group = Some(group_id.clone());
                 raw_files[idx].dup_count = count;

@@ -25,7 +25,7 @@ def case(tmp_path):
     if not os.getenv('LES_CORE_LIBRARY'):pytest.skip('Build native reader core')
     database=tmp_path/'state/data/meta.db';database.parent.mkdir(parents=True)
     MetaDB(str(database))
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO datasets(id,name) VALUES('ds','Reader case')")
         db.execute("INSERT INTO documents(id,dataset_id,file_name,status,chunk_count,file_hash,file_size,file_mtime,source_path) VALUES('doc','ds','Раздел 東京/Описание.pdf','INDEXED',3,?,10,1,'source.pdf')",('a'*64,))
     return database
@@ -73,7 +73,7 @@ def test_reader_invalid_output_never_publishes_success(case,bad,code):
 
 
 def test_reader_bounded_input_remains_valid_json_with_unicode_and_omissions(case):
-    with sqlite3.connect(case) as db:
+    with closing(sqlite3.connect(case)) as db, db:
         for i in range(150):
             db.execute("INSERT INTO documents(id,dataset_id,file_name,status,chunk_count,file_hash) VALUES(?,'ds',?,'INDEXED',1,'hash')",
                 (f'doc{i}',f'Группа {i}/東京 '+('Длинное имя '*8)+f'{i}.pdf'))
@@ -83,7 +83,8 @@ def test_reader_bounded_input_remains_valid_json_with_unicode_and_omissions(case
     assert len(serialized)<=1800 and json.loads(serialized)==data
     assert data['file_cards_scope']['truncated'] and data['file_cards_scope']['included']<data['file_cards_scope']['total']==151
     known={item['file_name'] for item in data['file_cards']}
-    omitted=next(name for (name,) in sqlite3.connect(case).execute('SELECT file_name FROM documents') if name not in known)
+    with closing(sqlite3.connect(case)) as db:
+        omitted=next(name for (name,) in db.execute('SELECT file_name FROM documents') if name not in known)
     assert call(case,'validate',id=job['id'],output=json.dumps(output(omitted)))=={'valid':False,'code':'READER_UNKNOWN_SOURCE'}
 
 

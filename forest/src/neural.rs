@@ -57,10 +57,10 @@ fn find_embed_script() -> Option<PathBuf> {
 }
 
 impl NeuralEmbedder {
-    pub fn new() -> Self {
+    pub fn new(allowed: bool) -> Self {
         Self {
             worker: Mutex::new(None),
-            script_path: find_embed_script(),
+            script_path: allowed.then(find_embed_script).flatten(),
         }
     }
 

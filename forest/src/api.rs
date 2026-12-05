@@ -22,6 +22,8 @@ use crate::rag_bridge::{RagBridge, RagContextPayload};
 use crate::semantic::{NeuralIndex, VectorIndex};
 
 pub struct AppState {
+    pub empty_root: Option<PathBuf>,
+    pub _lease: std::fs::File,
     pub index_worker: Arc<Mutex<()>>,
     pub root: Arc<RwLock<PathBuf>>,
     pub db_path: PathBuf,
@@ -36,17 +38,23 @@ pub struct AppState {
     pub generation: Arc<AtomicU64>,
 }
 
-#[derive(Deserialize)]
-pub struct SearchQuery {
-    #[serde(default)]
-    pub q: String,
-    pub species: Option<String>,
-    pub grove: Option<String>,
-    #[serde(default)]
-    pub dups: Option<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
+// A folder switch takes the write lock before changing the generation. Hold the
+// read lock through the SQLite read so an old catalog cannot appear under a new root.
+fn current_catalog(state: &AppState) -> Result<(
+    std::sync::RwLockReadGuard<'_, PathBuf>,
+    std::sync::MutexGuard<'_, Connection>,
+), StatusCode> {
+    let root = state.root.read().unwrap();
+    let conn = state.db.lock().unwrap();
+    let progress = state.progress.read().unwrap();
+    if progress.started_generation != Some(state.generation.load(Ordering::SeqCst))
+        || matches!(progress.phase.as_str(), "scanning" | "error") {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok((root, conn))
 }
+
+use crate::model::SearchQuery;
 
 #[derive(Deserialize)]
 pub struct SwitchRootBody {
@@ -152,12 +160,13 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<IndexProgress> {
         progress.phase = "scanning".into();
         progress.total_files = 0;
     }
+    if state.empty_root.as_ref() == Some(&*root) { progress.root.clear(); }
     Json(progress)
 }
 
 async fn api_forest(State(state): State<Arc<AppState>>) -> Result<Json<ForestPayload>, StatusCode> {
-    let root_str = state.root.read().unwrap().to_string_lossy().to_string();
-    let conn = state.db.lock().unwrap();
+    let (root, conn) = current_catalog(&state)?;
+    let root_str = root.to_string_lossy().to_string();
     let groves = db::load_groves(&conn).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let semantic_groves =
         db::load_semantic_groves(&conn).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -192,9 +201,7 @@ async fn api_search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchQuery>,
 ) -> Result<Json<crate::model::SearchResponse>, StatusCode> {
-    let only_dups = matches!(params.dups.as_deref(), Some("1") | Some("true"));
-    let limit = params.limit.unwrap_or(250);
-    let conn = state.db.lock().unwrap();
+    let (_root, conn) = current_catalog(&state)?;
     let vectors = state.vectors.read().unwrap();
     let neural = state.neural.read().unwrap();
     let resp = db::search_files(
@@ -202,11 +209,7 @@ async fn api_search(
         &vectors,
         &neural,
         &state.embedder,
-        &params.q,
-        params.species.as_deref(),
-        params.grove.as_deref(),
-        only_dups,
-        limit,
+        &params,
     )
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(resp))
@@ -216,7 +219,7 @@ async fn api_file_detail(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<crate::model::FileDetail>, StatusCode> {
-    let conn = state.db.lock().unwrap();
+    let (_root, conn) = current_catalog(&state)?;
     match db::load_file_detail(&conn, id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
         Some(detail) => Ok(Json(detail)),
         None => Err(StatusCode::NOT_FOUND),
@@ -249,7 +252,11 @@ fn mime_for_ext(ext: &str) -> &'static str {
     }
 }
 
+#[derive(Deserialize)]
+struct RawQuery { attachment: Option<bool> }
+
 async fn api_file_raw(
+    Query(options): Query<RawQuery>,
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
@@ -264,10 +271,20 @@ async fn api_file_raw(
     let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&path_str)) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    match tokio::fs::read(&safe_path).await {
-        Ok(bytes) => {
+    match tokio::fs::File::open(&safe_path).await {
+        Ok(file) => {
+            use tokio::io::AsyncReadExt;
+            let body = if options.attachment == Some(true) {
+                const MAX: u64 = 50 * 1024 * 1024;
+                if !file.metadata().await.is_ok_and(|meta| meta.len() <= MAX) {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+                axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file.take(MAX + 1)))
+            } else {
+                axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file))
+            };
             let mime = mime_for_ext(&ext);
-            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+            ([(header::CONTENT_TYPE, mime), (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], body).into_response()
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
@@ -288,17 +305,31 @@ async fn api_file_reveal(
     let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&path_str)) else {
         return StatusCode::FORBIDDEN;
     };
+    open_in_desktop(&safe_path, true)
+}
+
+fn open_in_desktop(path: &Path, reveal: bool) -> StatusCode {
     #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("open").arg("-R").arg(&safe_path).spawn();
-    }
+    let mut command = Command::new("/usr/bin/open");
+    #[cfg(target_os = "macos")]
+    if reveal { command.arg("-R"); }
     #[cfg(target_os = "windows")]
-    {
-        let _ = Command::new("explorer")
-            .arg(format!("/select,{}", safe_path.display()))
-            .spawn();
+    let mut command = Command::new("explorer.exe");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+    #[cfg(target_os = "windows")]
+    if reveal { command.arg(format!("/select,{}", path.display())); } else { command.arg(path); }
+    #[cfg(target_os = "macos")]
+    command.arg(path);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    command.arg(if reveal { path.parent().unwrap_or(path) } else { path });
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || { let _ = child.wait(); });
+            StatusCode::OK
+        }
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
-    StatusCode::OK
 }
 
 async fn api_file_open(
@@ -316,18 +347,12 @@ async fn api_file_open(
     let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&path_str)) else {
         return StatusCode::FORBIDDEN;
     };
-    #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("open").arg(&safe_path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(&safe_path)
-            .spawn();
-    }
-    StatusCode::OK
+    let extension = safe_path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let document = matches!(extension.as_str(),
+        "txt" | "csv" | "md" | "pdf" | "rtf" | "doc" | "docx" | "xls" | "xlsx" |
+        "ppt" | "pptx" | "odt" | "ods" | "odp" | "png" | "jpg" | "jpeg" | "webp" |
+        "bmp" | "gif" | "tif" | "tiff" | "dwg" | "dxf" | "ifc" | "rvt" | "rfa");
+    open_in_desktop(&safe_path, !document)
 }
 
 async fn api_file_summarize(
@@ -341,7 +366,7 @@ async fn api_file_summarize(
         ));
     }
     let meta = {
-        let conn = state.db.lock().unwrap();
+        let (_root, conn) = current_catalog(&state).map_err(|code| (code, "Папка обновляется".to_string()))?;
         db::load_file_for_summary(&conn, id)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
@@ -374,46 +399,52 @@ struct AskFileBody {
     question: String,
 }
 
-fn build_ask_passages(content: &str, question: &str) -> Vec<AskPassage> {
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return Vec::new();
-    }
-    let mut blocks: Vec<(usize, usize, String)> = Vec::new();
-    let mut cur = String::new();
-    let mut start_line = 1usize;
-    for (idx, line) in lines.iter().enumerate() {
-        let ln = idx + 1;
-        if !cur.is_empty() && cur.chars().count() + line.chars().count() > 750 {
-            blocks.push((start_line, ln.saturating_sub(1), cur.trim().to_string()));
-            cur.clear();
-            start_line = ln;
+fn build_ask_passages(content: &str, question: &str, require_match: bool) -> Vec<AskPassage> {
+    let mut blocks = Vec::new();
+    let mut text = String::new();
+    let mut length = 0;
+    let mut first = 1;
+    let mut last = 1;
+    for (i, line) in content.lines().enumerate() {
+        let line_no = i + 1;
+        if !text.is_empty() {
+            text.push('\n');
+            length += 1;
         }
-        if !cur.is_empty() {
-            cur.push('\n');
+        for ch in line.chars() {
+            if length >= 750 {
+                blocks.push((first, last, std::mem::take(&mut text)));
+                length = 0;
+            }
+            if length == 0 { first = line_no; }
+            last = line_no;
+            text.push(ch);
+            length += 1;
         }
-        cur.push_str(line);
     }
-    if !cur.trim().is_empty() {
-        blocks.push((start_line, lines.len(), cur.trim().to_string()));
-    }
+    if !text.trim().is_empty() { blocks.push((first, last, text)); }
 
     let q_terms: Vec<String> = question
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 3)
+        .filter(|w| w.chars().count() >= 2 || (!w.is_empty() && w.bytes().all(|c| c.is_ascii_digit())))
         .map(str::to_owned)
         .collect();
 
-    let mut scored: Vec<(usize, usize, usize, String)> = blocks
+    let mut scored: Vec<_> = blocks
         .into_iter()
         .enumerate()
         .map(|(ord, (s, e, text))| {
             let low = text.to_lowercase();
-            let hits = q_terms.iter().filter(|t| low.contains(t.as_str())).count();
-            (hits, ord, s, format!("Строки {s}–{e}\0{text}"))
+            let hits = q_terms.iter().filter(|term| {
+                if term.bytes().all(|c| c.is_ascii_digit()) {
+                    low.split(|c: char| !c.is_alphanumeric()).any(|word| word == term.as_str())
+                } else { low.contains(term.as_str()) }
+            }).count();
+            (hits, ord, s, e, text)
         })
         .collect();
+    if require_match { scored.retain(|row| row.0 > 0); }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     scored.truncate(4);
     scored.sort_by_key(|x| x.1);
@@ -421,13 +452,10 @@ fn build_ask_passages(content: &str, question: &str) -> Vec<AskPassage> {
     scored
         .into_iter()
         .enumerate()
-        .map(|(i, (_, _, _, packed))| {
-            let (locator, text) = packed.split_once('\0').unwrap_or(("Фрагмент", ""));
-            AskPassage {
-                index: i + 1,
-                locator: locator.to_string(),
-                text: text.chars().take(1000).collect(),
-            }
+        .map(|(i, (_, _, first, last, text))| AskPassage {
+            index: i + 1,
+            locator: format!("Строки {first}–{last}"),
+            text,
         })
         .collect()
 }
@@ -454,31 +482,26 @@ async fn api_file_ask(
         return Err((StatusCode::FORBIDDEN, "Доступ за пределы папки запрещён".to_string()));
     };
 
-    // Read directly from the original file if it has not been indexed yet (no Qdrant import required).
-    let (full_text, read_mode) = if !detail.text_preview.trim().is_empty() {
-        (detail.text_preview.clone(), "indexed")
-    } else {
-        let ext = detail.file.ext.clone();
-        let path_clone = safe_path.clone();
-        let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &path_clone, &ext))
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        (extracted.content, "direct_original")
-    };
-
-    let partial = matches!(detail.file.ext.as_str(), "pdf" | "dwg" | "dxf" | "ifc" | "rvt")
-        || detail.file.text_len > 6000;
+    let ext = detail.file.ext.clone();
+    let source_size = std::fs::metadata(&safe_path).map_err(|_| (StatusCode::NOT_FOUND, "Оригинал недоступен".to_string()))?.len();
+    let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &safe_path, &ext))
+        .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Не удалось прочитать файл".to_string()))?;
+    let full_text = extracted.content;
+    let citations = build_ask_passages(&full_text, &question, !state.llm.is_available());
+    let partial = source_size > 256 * 1024 || full_text.chars().count() >= 80_000
+        || !matches!(detail.file.ext.as_str(), "txt" | "md" | "log" | "csv" | "json")
+        || citations.iter().map(|p| p.text.chars().filter(|c| !c.is_whitespace()).count()).sum::<usize>()
+           < full_text.chars().filter(|c| !c.is_whitespace()).count();
     let coverage_note = if full_text.trim().is_empty() {
-        "Текст из этого формата не извлечён (бинарный файл или скан без OCR).".to_string()
-    } else if detail.file.ext == "dwg" {
-        "Частичное чтение: извлечены текстовые надписи и слои чертежа DWG.".to_string()
+        "Из оригинала не удалось извлечь текст.".to_string()
+    } else if citations.is_empty() {
+        "В прочитанном тексте совпадений по запросу нет.".to_string()
     } else if partial {
-        "Частичное чтение: проверены отобранные фрагменты оригинала (до 6 000 символов).".to_string()
+        format!("Отобрано фрагментов: {}. Номера строк относятся к извлечённому тексту.", citations.len())
     } else {
         "Прочитан весь текст оригинала.".to_string()
     };
 
-    let citations = build_ask_passages(&full_text, &question);
     let answer = if citations.is_empty() {
         None
     } else if state.llm.is_available() {
@@ -506,8 +529,8 @@ async fn api_file_ask(
         "id": detail.file.id,
         "name": detail.file.name,
         "rel_path": detail.file.rel_path,
-        "hash": detail.file.hash,
-        "read_mode": read_mode,
+
+        "read_mode": "direct_original",
         "partial": partial,
         "coverage_note": coverage_note,
         "citations": citations,
@@ -516,9 +539,13 @@ async fn api_file_ask(
 }
 
 async fn api_semantic_enable(State(state): State<Arc<AppState>>) -> StatusCode {
+    if !state.embedder.is_available() { return StatusCode::SERVICE_UNAVAILABLE; }
+    let root = state.root.read().unwrap();
+    if state.db.lock().unwrap().execute("INSERT OR IGNORE INTO semantic_roots(path) VALUES (?1)", [root.to_string_lossy().as_ref()]).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
     state.semantic_enabled.store(true, Ordering::SeqCst);
-    let cur_root = state.root.read().unwrap().clone();
-    spawn_reindex(&state, cur_root);
+    spawn_reindex(&state, root.clone());
     StatusCode::ACCEPTED
 }
 
@@ -551,6 +578,10 @@ async fn api_switch_root(
         return StatusCode::BAD_REQUEST;
     }
     let mut r = state.root.write().unwrap();
+    let enabled = state.db.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM semantic_roots WHERE path=?1)", [new_root.to_string_lossy().as_ref()], |row| row.get::<_, bool>(0));
+    let Ok(enabled) = enabled else { return StatusCode::INTERNAL_SERVER_ERROR; };
+    if state.empty_root.is_some() && state.db.lock().unwrap().execute("INSERT OR REPLACE INTO workspace_folder(singleton,path) VALUES (1,?1)", [new_root.to_string_lossy().as_ref()]).is_err() { return StatusCode::INTERNAL_SERVER_ERROR; }
+    state.semantic_enabled.store(enabled, Ordering::SeqCst);
     *r = new_root.clone();
     spawn_reindex(&state, new_root);
     StatusCode::ACCEPTED

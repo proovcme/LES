@@ -83,7 +83,9 @@ pub fn command(directory: &Path, root: &Path, state: &Path) -> Result<Command, &
         .arg("--qdrant")
         .arg(directory.join("native/qdrant/qdrant.exe"))
         .arg("--parent-pipe");
-    if directory.join("native/edge-preview").is_file() {
+    if std::env::args().any(|arg| arg == "--folders-only") {
+        command.arg("--folders-only");
+    } else if directory.join("native/edge-preview").is_file() {
         let storage = state.join("vector-edge");
         if !storage.join("les-vector.sqlite").is_file() {
             return Err("Для запуска с Edge сначала перенесите индекс в отдельное хранилище.");

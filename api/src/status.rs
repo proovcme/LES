@@ -91,6 +91,9 @@ pub async fn health(context: &Context) -> Response {
 }
 
 async fn index(context: &Context) -> Result<Value, &'static str> {
+    if context.index_store.is_none() && std::env::var("LES_FOLDERS_ONLY").as_deref() == Ok("1") {
+        return Ok(json!({"status":"folders_only","dense_available":false,"qdrant":{"enabled":false}}));
+    }
     let settings = configuration::Settings::load(&context.state_root)?;
     let (collection, contract) = configuration::identity(context, &settings)?;
     let store = context

@@ -939,3 +939,20 @@ def test_invalid_native_startup_policy_never_starts_or_creates_database(tmp_path
         cwd=tmp_path,capture_output=True,timeout=10)
     assert result.returncode==1 and b'native_api_configuration_rejected' in result.stderr
     assert not (tmp_path/'never-created.db').exists()
+
+
+def test_folder_workspace_shares_origin_without_qdrant(gateway):
+    client, _, directory = gateway
+    folder = directory / 'Рабочая папка'
+    folder.mkdir()
+    original = folder / 'Проверка.txt'
+    original.write_text('Исходная высота 17 метров.', encoding='utf-8')
+    assert client.get('/folders/').status_code == 200
+    assert client.get('/folders/app.js').status_code == 200
+    assert client.post('/folders/api/switch-root', json={'path':str(folder)}).status_code == 202
+    wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready')
+    hit = client.get('/folders/api/search', params={'q':'высота'}).json()['hits'][0]
+    original.write_text('Высота теперь 29 метров.', encoding='utf-8')
+    reply = client.post(f"/folders/api/file/{hit['id']}/ask", json={'question':'высота'})
+    assert '29 метров' in reply.json()['citations'][0]['text']
+    assert not (directory/'state/qdrant').exists()

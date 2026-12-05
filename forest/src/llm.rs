@@ -84,6 +84,7 @@ fn find_llm_script() -> Option<PathBuf> {
             return Some(p);
         }
     }
+    if std::env::var("LES_LLM_MODEL").unwrap_or_default().trim().is_empty() { return None; }
     let local = PathBuf::from("tools/les-llm.py");
     if local.is_file() {
         return Some(local);
@@ -97,10 +98,10 @@ fn find_llm_script() -> Option<PathBuf> {
 }
 
 impl LocalLlm {
-    pub fn new() -> Self {
+    pub fn new(allowed: bool) -> Self {
         Self {
             worker: Mutex::new(None),
-            script_path: find_llm_script(),
+            script_path: allowed.then(find_llm_script).flatten(),
         }
     }
 

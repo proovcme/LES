@@ -42,10 +42,11 @@ def npm_command():
     return npm
 
 
-def build(root=ROOT):
+def build(root=ROOT, *, installed=False):
     directory = root / FRONTEND
     npm = npm_command()
-    subprocess.run([npm, 'ci', '--ignore-scripts', '--no-fund', '--no-audit'], cwd=directory, check=True)
+    if not installed:
+        subprocess.run([npm, 'ci', '--ignore-scripts', '--no-fund', '--no-audit'], cwd=directory, check=True)
     subprocess.run([npm, 'run', 'build'], cwd=directory, check=True)
     dist = directory / 'dist'
     notices = []
@@ -114,6 +115,7 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--test', action='store_true', help='Run frontend tests without rebuilding')
     modes.add_argument('--check', action='store_true', help='Validate an existing build without rebuilding')
+    parser.add_argument('--installed', action='store_true', help='Build with the already installed locked dependencies')
     args = parser.parse_args()
     if args.check:
         if validated_assets(ROOT) is None:
@@ -122,5 +124,5 @@ if __name__ == '__main__':
     elif args.test:
         subprocess.run([npm_command(), 'test'], cwd=ROOT / FRONTEND, check=True)
     else:
-        receipt = build()
+        receipt = build(installed=args.installed)
         print(json.dumps({'schema': receipt['schema'], 'files': len(receipt['files'])}))

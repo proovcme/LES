@@ -195,6 +195,10 @@ fn startup_status(runtime: tauri::State<Runtime>) -> Value {
 }
 
 fn validate_editor(window: &tauri::WebviewWindow, runtime: &Runtime) -> Result<(), String> {
+    validate_window(window, runtime, false)
+}
+
+fn validate_window(window: &tauri::WebviewWindow, runtime: &Runtime, folder_picker: bool) -> Result<(), String> {
     let actual = window.url().map_err(|_| "Не удалось проверить окно")?;
     let status = read_status(runtime);
     let expected = status
@@ -202,7 +206,9 @@ fn validate_editor(window: &tauri::WebviewWindow, runtime: &Runtime) -> Result<(
         .and_then(Value::as_str)
         .and_then(close_guard::editor_url)
         .ok_or("Приложение не готово")?;
-    if window.label() != "main" || !close_guard::owned_editor(&actual, &expected) {
+    let folder = folder_picker && actual.path() == "/folders/" && actual.origin() == expected.origin()
+        && actual.username().is_empty() && actual.password().is_none();
+    if window.label() != "main" || !(folder || close_guard::owned_editor(&actual, &expected)) {
         return Err("Подтверждение разрешено только текущему чату Леса".into());
     }
     Ok(())
@@ -214,7 +220,7 @@ async fn pick_folder(
     runtime: tauri::State<'_, Runtime>,
     initial: Option<String>,
 ) -> Result<Option<String>, String> {
-    validate_editor(&window, &runtime)?;
+    validate_window(&window, &runtime, true)?;
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|_| "Не удалось найти окно Леса.")?.0 as isize;
@@ -476,7 +482,7 @@ fn main() {
             let url = payload.url();
             if payload.event() == tauri::webview::PageLoadEvent::Started
                 && (url.host_str() == Some("tauri.localhost") || matches!(url.path(),
-                    "/app/" | "/qdrant-visualizer/index.html")) {
+                    "/app/" | "/folders/" | "/qdrant-visualizer/index.html" | "/qdrant-visualizer/search.html")) {
                 if let Ok(mut guard) = webview.state::<Runtime>().close.lock() { guard.invalidate(); }
             }
             if payload.event() == tauri::webview::PageLoadEvent::Finished && url.host_str() == Some("127.0.0.1") && url.path() == "/app/" {

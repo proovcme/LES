@@ -107,6 +107,60 @@ class ForestTests(unittest.TestCase):
     def destination(self):
         return Path(self.sql("SELECT dst FROM organize_log")[0][0])
 
+    def test_current_original_and_fact_past_initial_preview(self):
+        self.src.write_text("x" * 7400 + "\nВысота опоры 29 метров.")
+        reply = self.server.request("/api/file/1/ask", {"question": "высота опоры"})
+        self.assertEqual(reply["read_mode"], "direct_original")
+        self.assertTrue(reply["partial"])
+        self.assertTrue(any("29 метров" in hit["text"] for hit in reply["citations"]))
+        missing = self.server.request("/api/file/1/ask", {"question": "вентилятор"})
+        self.assertEqual(missing["citations"], [])
+        self.assertIn("совпадений", missing["coverage_note"])
+        self.src.unlink()
+        self.server.request("/api/file/1/ask", {"question":"высота"}, expected=403)
+
+    def test_scoped_search_checks_files_beyond_first_page(self):
+        for sub in ('older', 'newer'):
+            (self.root / sub).mkdir()
+        old = self.root / 'older' / 'unique.txt'
+        old.write_text('shared matching reference', encoding='utf-8')
+        os.utime(old, (10, 10))
+        for index in range(5):
+            (self.root / 'newer' / f'doc{index}.txt').write_text(f'shared {index}')
+        self.server.stop()
+        self.server.start()
+        self.assertNotEqual(self.server.request('/api/search?limit=1')['hits'][0]['name'], old.name)
+        for query in ('', '&q=shared'):
+            result = self.server.request('/api/search?limit=1&folder=older' + query)
+            self.assertEqual([item['name'] for item in result['hits']], [old.name])
+        result = self.server.request('/api/search?q=shared&all=true')
+        self.assertEqual(len([h for h in result['hits'] if h['match_kind'] != 'semantic']), 6)
+
+    def test_hash_collapse_preserves_matching_name_and_undo(self):
+        (self.root / "other.txt").write_text("before")
+        (self.root / "separate.txt").write_text("independent")
+        self.server.request("/api/reindex", {}, 202)
+        self.server.wait_ready()
+        groups = self.server.request("/api/search?dups=collapse")
+        self.assertEqual((groups["total"], len(groups["hits"])), (2, 2))
+        copies = self.server.request("/api/search?dups=1")
+        self.assertEqual({h["name"] for h in copies["hits"]}, {"notes.txt", "other.txt"})
+        ranked = self.server.request("/api/search?q=other&dups=collapse")
+        self.assertEqual(ranked["hits"][0]["name"], "other.txt")
+        self.assertEqual(self.server.apply("copy")["applied"], 3)
+        self.assertEqual(self.server.undo()["restored"], 3)
+        self.assertTrue(self.src.exists())
+
+    def test_semantic_selection_follows_folder(self):
+        other = self.base / "other"
+        other.mkdir()
+        self.server.request("/api/switch-root", {"path": str(other)}, 202)
+        self.server.root = other
+        self.assertFalse(self.server.wait_ready()["semantic_enabled"])
+        self.server.request("/api/switch-root", {"path": str(self.root)}, 202)
+        self.server.root = self.root
+        self.assertTrue(self.server.wait_ready()["semantic_enabled"])
+
     def test_missing_model(self):
         self.assertEqual((self.status["neural_done"], self.status["neural_total"], self.status["vec_bytes"]), (0,1,0))
         self.assertEqual(self.sql("SELECT count(vec) FROM files"), [(0,)])

@@ -281,6 +281,7 @@ fn dispatch(request: &Value) -> Result<Value> {
             return Err(Failure::missing("Чат не найден"));
         }
         return Ok(match action {
+            "library_datasets" => json!({"datasets":[]}),
             "project_get" => Value::Null,
             "project_for_dataset" => json!(0),
             "context_get" => conversation::defaults(),

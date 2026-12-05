@@ -18,11 +18,11 @@
 
 | Метрика | Значение |
 | --- | --- |
-| Python-файлов под git | 471 |
-| Строк Python | 95474 |
+| Python-файлов под git | 477 |
+| Строк Python | 96528 |
 | PRODUCT_REACHABLE | 100 |
-| TEST_OR_TOOL_ONLY | 371 |
-| DORMANT_CANDIDATE | 0 |
+| TEST_OR_TOOL_ONLY | 372 |
+| DORMANT_CANDIDATE | 5 |
 | Зарегистрированных API-маршрутов | 0 |
 | Ошибок разбора | 0 |
 
@@ -80,7 +80,13 @@
 
 ## Кандидаты на проверку
 
-Кандидатов нет.
+| Файл | Строк | Почему только кандидат |
+| --- | --- | --- |
+| docs/acceptance/search-coverage-970/probe.py | 52 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
+| forest/tests/browser_journey.py | 133 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
+| forest/tests/native_browser_journey.py | 112 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
+| forest/tools/les-embed.py | 200 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
+| forest/tools/les-llm.py | 188 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 
 ## Ограничения
 

@@ -94,7 +94,7 @@ impl RagBridge {
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "http://127.0.0.1:8765".to_string());
-        let db = les_db.filter(|p| p.is_file()).or_else(discover_les_db);
+        let db = les_db.or_else(discover_les_db);
         Self {
             les_url: url,
             les_db: db,

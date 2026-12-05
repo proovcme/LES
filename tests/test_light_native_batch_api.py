@@ -37,7 +37,7 @@ def test_native_http_batch_owns_conversion_embedding_publication_and_crash_resum
     if storage=='edge' and not os.getenv('LES_TEST_EDGE_VECTOR'):pytest.skip('Native vector importer required')
     state=tmp_path/'state';request=make_case(state,('book.xlsx',));database=Path(request['database'])
     path=Path(request['content_root'])/'ds/book.xlsx';source(path)
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         info=path.stat();db.execute('UPDATE documents SET file_size=?,file_mtime=?',(info.st_size,info.st_mtime))
     with closing(LexicalIndex(str(database)).connect()):pass
     request.update(chunking={'unit':'chars','chunk_size':800,'chunk_overlap':80},
@@ -107,13 +107,13 @@ def test_native_http_batch_owns_conversion_embedding_publication_and_crash_resum
             assert client.post(endpoint,json={**request,'database':str(tmp_path/'outside.db')},headers=headers).status_code==409
             unconfigured={**request};unconfigured.pop('embedding_execution')
             denied=client.post(endpoint,json=unconfigured,headers=headers)
-            assert denied.status_code==409 and denied.json()['detail']=='EMBEDDING_NATIVE_EXECUTION_REQUIRED' and not seen
+            assert denied.status_code==409 and denied.json()['detail']=='EMBEDDING_NATIVE_EXECUTION_REQUIRED' and not seen, denied.text
             unsupported=state/'storage/datasets/ds/mail.eml';unsupported.write_text('From: test@example.invalid\n\nNative admission fixture',encoding='utf-8')
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.execute("INSERT INTO documents(id,dataset_id,file_name,status,source_path) VALUES('unsupported','ds','mail.eml','PENDING','')")
             denied=client.post(endpoint,json=request,headers=headers)
             assert denied.status_code==412 and denied.json()['detail']=='DOCUMENT_NATIVE_DISPATCH_REQUIRED' and not seen
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 assert db.execute("SELECT count(*) FROM documents WHERE status!='PENDING'").fetchone()==(0,)
                 db.execute("DELETE FROM documents WHERE id='unsupported'")
             unsupported.unlink()
@@ -128,7 +128,7 @@ def test_native_http_batch_owns_conversion_embedding_publication_and_crash_resum
             old_ref=next(p.payload['parquet_path'] for p in before if p.payload.get('dataset_id')=='ds');old_blob=Path(request['content_root'])/'ds'/old_ref
             old_bytes=old_blob.read_bytes()
             source(path,7)
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 info=path.stat();db.execute("UPDATE documents SET status='PENDING',file_size=?,file_mtime=?",(info.st_size,info.st_mtime))
             originals=hashlib.sha256(path.read_bytes()).hexdigest();pause.set()
             with ThreadPoolExecutor(max_workers=1) as executor:
@@ -145,7 +145,7 @@ def test_native_http_batch_owns_conversion_embedding_publication_and_crash_resum
             api=launch()
             value=client.post(endpoint,json=request,headers=headers).raise_for_status().json()
             assert value['files_parsed']==1 and value['errors']==0,value
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 assert db.execute("SELECT owner_pid,stop_code FROM les_index_batches WHERE status='interrupted'").fetchone()==(stopped_pid,'INDEX_BATCH_OWNER_LOST')
                 assert db.execute('SELECT status FROM documents').fetchone()==('INDEXED',)
             after,_=vectors.scroll('docs',limit=100,with_payload=True,with_vectors=True)
@@ -154,7 +154,7 @@ def test_native_http_batch_owns_conversion_embedding_publication_and_crash_resum
             assert not list(Path(request['spool_directory']).iterdir())
             # Losing only the caller must not stop the native durable owner.
             source(path,9)
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 info=path.stat();db.execute("UPDATE documents SET status='PENDING',file_size=?,file_mtime=?",(info.st_size,info.st_mtime))
             arrived.clear();release.clear();pause.set()
             with httpx.Client(base_url=str(client.base_url),trust_env=False,timeout=.2) as departing:
@@ -162,11 +162,11 @@ def test_native_http_batch_owns_conversion_embedding_publication_and_crash_resum
             assert arrived.wait(5);assert api.poll() is None
             release.set();pause.clear()
             def completed_without_caller():
-                with sqlite3.connect(database) as db:
+                with closing(sqlite3.connect(database)) as db, db:
                     return (db.execute('SELECT status FROM documents').fetchone()==('INDEXED',)
                         and db.execute("SELECT count(*) FROM les_index_batches WHERE status='completed'").fetchone()==(3,))
             wait_for(completed_without_caller)
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 assert db.execute("SELECT count(*) FROM les_index_batches WHERE status='completed'").fetchone()==(3,)
             assert not list(Path(request['spool_directory']).iterdir())
     finally:

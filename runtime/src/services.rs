@@ -214,7 +214,7 @@ impl Stack {
             }
         }
         for attempt in 0..3 {
-            if self.config.edge_storage.is_none() {
+            if !self.config.folders_only && self.config.edge_storage.is_none() {
                 self.qdrant_start(journal)?;
             }
             self.instance = control::random_id()?;
@@ -250,8 +250,12 @@ impl Stack {
                 .current_dir(&self.config.state)
                 .env_clear()
                 .envs(environment)
-                .env("LES_INTERNAL_MODEL_TOKEN", control::random_id()?)
-                .env("LES_INTERNAL_INGEST_TOKEN", control::random_id()?);
+                .env("LES_INTERNAL_MODEL_TOKEN", control::random_id()?);
+            if self.config.folders_only {
+                api.env("LES_FOLDERS_ONLY", "1");
+            } else {
+                api.env("LES_INTERNAL_INGEST_TOKEN", control::random_id()?);
+            }
             if let Some(storage) = &self.config.edge_storage {
                 api.arg("--edge-storage").arg(storage);
             }
@@ -318,7 +322,7 @@ impl Stack {
             "qdrant_pid":pid("qdrant"),"api_pid":pid("api"),"ui_pid":null,
             "legacy_api_pid":null,"api_native":true,
             "native_only":true,
-            "vector_store":if self.config.edge_storage.is_some(){"edge"}else{"server"}})
+            "vector_store":if self.config.folders_only {"none"} else if self.config.edge_storage.is_some(){"edge"}else{"server"}})
     }
     fn exited(&mut self) -> Result<Option<Value>> {
         let mut dead = Vec::new();
@@ -350,7 +354,7 @@ impl Stack {
             let _=journal.event("service_stopped",json!({"service":service.name,"child_pid":service.child.id(),
                 "exit_code":service.child.try_wait().ok().flatten().and_then(|status|status.code())}));
         }
-        let _ = fs::remove_file(&self.config_path);
+        if self.qdrant_lock.is_some() { let _ = fs::remove_file(&self.config_path); }
         self.key.clear();
         self.qdrant_url.clear();
     }

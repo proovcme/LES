@@ -5,9 +5,10 @@ edition = "2021"
 description = "LES v2 — local smart search engine for messy file dumps with Table, Thicket (2D), and First-Person (3D) forest views"
 
 [dependencies]
+tokio-util = { version = "0.7", features = ["io"] }
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "sync", "time", "signal"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal"] }
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 same-file = "1"

@@ -252,6 +252,30 @@ pub fn current(texts: &[String]) -> Result<Value, &'static str> {
     versioned(texts, LEGACY)
 }
 
+/// Also look up the hyphenated spelling of adjacent letters and an integer in
+/// the existing vocabulary. Keep both original tokens for free-text searches.
+pub fn query(text: &str) -> Result<Value, &'static str> {
+    let normalized = crate::unicode::lexical(text);
+    let mut expanded = normalized.clone();
+    let mut previous: Option<regex::Match<'_>> = None;
+    for token in token_regex().find_iter(&normalized) {
+        if let Some(word) = previous {
+            let gap = &normalized[word.end()..token.start()];
+            if !gap.is_empty() && gap.chars().all(char::is_whitespace)
+                && word.as_str().chars().all(char::is_alphabetic)
+                && token.as_str().bytes().all(|c| c.is_ascii_digit())
+            {
+                expanded.push(' ');
+                expanded.push_str(word.as_str());
+                expanded.push('-');
+                expanded.push_str(token.as_str());
+            }
+        }
+        previous = Some(token);
+    }
+    current(&[expanded])
+}
+
 /// Read-time matching, independent of the persisted postings contract. Keep
 /// compound identifiers intact; expose alphabetic hyphenated word components
 /// as well (e.g. IP-camera). Never split numbers, decimals or equipment codes

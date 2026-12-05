@@ -1,5 +1,24 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Deserialize, Serialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    pub q: String,
+    pub species: Option<String>,
+    pub grove: Option<String>,
+    #[serde(default)]
+    pub dups: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    pub folder: Option<String>,
+    pub topic: Option<String>,
+    pub min_size: Option<i64>,
+    pub after: Option<i64>,
+    pub before: Option<i64>,
+    pub versions: Option<bool>,
+    pub all: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileRecord {
     pub id: i64,
@@ -58,6 +77,7 @@ pub struct ForestCompactTree {
     pub h: f32,     // tree height
     pub f: f32,     // freshness 0..1
     pub ts: String, // text_status
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -53,6 +53,32 @@
         url.searchParams.delete('panel');
         history.replaceState(history.state, '', url);
       }
+      const localFile = url.searchParams.get('folder_file');
+      const documentId = url.searchParams.get('document');
+      const datasetId = url.searchParams.get('dataset');
+      if (localFile || (documentId && datasetId)) {
+        for (const k of ['folder_file', 'document', 'dataset']) url.searchParams.delete(k);
+        history.replaceState(history.state, '', url);
+        void action(async () => {
+          if (!workspace.session) throw new Error('Сначала откройте диалог.');
+          if (workspace.attachment) throw new Error('В черновике уже есть вложение. Сохраните его или уберите перед выбором другого источника.');
+          if (localFile) {
+            const selected = sessionStorage.getItem('les.folder.attachment');
+            sessionStorage.removeItem('les.folder.attachment');
+            if (selected !== localFile || !/^\d+$/.test(localFile)) throw new Error('Некорректный номер файла.');
+            const base = '/folders/api/file/' + localFile;
+            const detail = await request<{file:{name:string}}>(base);
+            const response = await fetch(base + '/raw?attachment=true');
+            if (response.status === 413) throw new Error('Файл больше 50 МБ. Для него доступен поиск цитат в папке.');
+            if (!response.ok) throw new Error('Оригинал файла недоступен.');
+            await workspace.attach(new File([await response.blob()], detail.file.name));
+          } else if (documentId && datasetId) {
+            await workspace.setScope({scope_type:'datasets', dataset_ids:[datasetId], project_ids:[], selected_sources_only:false, document_ids:[documentId]});
+            workspace.notice = 'Выбран документ из результатов поиска.';
+          }
+        });
+        return;
+      }
       const forestFile = url.searchParams.get('forest_file') || '';
       const forestPath = url.searchParams.get('forest_path') || '';
       const forestHash = url.searchParams.get('forest_hash') || '';
@@ -204,7 +230,7 @@
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'engineering'; mobileNav = false; }}><Icon name="file" />Чертежи и модели</button>
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'profiles'; mobileNav = false; }}><Icon name="settings" />Профили чата</button>
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'mcp'; mobileNav = false; }}><Icon name="settings" />Подключения MCP</button>
-      <button class="nav-item" disabled={disabled} onclick={() => navigate('/qdrant-visualizer/index.html')}><Icon name="tree" />Лес знаний</button>
+      <button class="nav-item" disabled={disabled} onclick={() => navigate('/folders/')}><Icon name="tree" />Лес знаний</button>
     </div>
     <div class="nav-footer">
       <button class="nav-item" disabled={disabled} onclick={() => { modal = 'update'; mobileNav = false; }}><Icon name="status" />Обновление</button>

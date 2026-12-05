@@ -274,16 +274,16 @@ fn search(r: &Value) -> Result<Value> {
                 "INSERT OR IGNORE INTO query_terms VALUES (?,?)",
                 params![term, idf],
             ))?;
-        } else if term.chars().count() >= 4 {
-            // Prefix + hyphen-compound expansion for partial words, inflected stems,
-            // and hyphenated words like `IP-видеокамера` matched by `видеокамера`.
-            let clean = term.replace('%', "").replace('_', "");
-            let prefix_pat = format!("{clean}%");
-            let hyphen_pat = format!("%-{clean}%");
+        }
+        if term.chars().count() >= 4 {
+            // Match a nested word such as IP-видеокамера without guessing inflections.
+            // instr treats punctuation in the term literally.
             let mut p_stmt = sql(tx.prepare_cached(
-                "SELECT term, df FROM frequencies WHERE (term LIKE ?1 OR term LIKE ?2) AND df > 0 ORDER BY df ASC LIMIT 16",
+                "SELECT term, df FROM frequencies WHERE instr(term, '-') > 0
+                 AND instr('-' || term, '-' || ?1) > 0 AND term <> ?1
+                 AND df > 0 ORDER BY df ASC, term ASC LIMIT 16",
             ))?;
-            let matches = sql(sql(p_stmt.query_map(params![prefix_pat, hyphen_pat], |row| {
+            let matches = sql(sql(p_stmt.query_map([term], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             }))?
             .collect::<rusqlite::Result<Vec<_>>>())?;

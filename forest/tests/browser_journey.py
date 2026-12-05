@@ -24,7 +24,7 @@ def wait_for(check):
     raise TimeoutError("Timed out waiting for browser state")
 
 
-def exercise_browser(chrome, server, base):
+def with_browser(chrome, base, journey):
     profile = base / "chrome-profile"
     with subprocess.Popen([chrome, "--headless", "--window-size=1440,1000", "--no-first-run", "--disable-background-networking",
                            "--remote-debugging-port=0", f"--user-data-dir={profile}", "about:blank"],
@@ -66,23 +66,29 @@ def exercise_browser(chrome, server, base):
                         command("Input.dispatchMouseEvent", type=action, x=point[0], y=point[1],
                                 button="left",clickCount=1)
 
-                command("Page.navigate", url=f"http://127.0.0.1:{server.port}")
-                wait_for(lambda: evaluate("document.querySelector('#status-text')?.textContent.includes('0 из 1')"))
-                click("organize-open")
-                wait_for(lambda: evaluate("!!document.querySelector('.org-check')"))
-                click("org-apply")
-                wait_for(lambda: evaluate("document.querySelector('#org-feedback').textContent.includes('Скопировано файлов: 1') && !document.querySelector('#org-undo').classList.contains('hidden')"))
-                dst, = (server.root / "_ЛЕС_Раскладка").rglob("example.txt")
-                dst.write_text("Edited copy")
-                click("org-undo")
-                wait_for(lambda: evaluate("document.querySelector('#org-feedback').textContent.includes('Требуют проверки: 1') && !document.querySelector('#org-undo').disabled"))
-                assert dst.read_text() == "Edited copy"
-                dst.write_text("Before")
-                click("org-undo")
-                wait_for(lambda: evaluate("document.querySelector('#org-feedback').textContent.includes('Отменено: 1')"))
-                assert not dst.exists() and (server.root / "example.txt").read_text() == "Before"
+                journey(command, evaluate, click)
         finally:
             browser.terminate()
+
+
+def exercise_browser(chrome, server, base):
+    def journey(command, evaluate, click):
+        command("Page.navigate", url=f"http://127.0.0.1:{server.port}")
+        wait_for(lambda: evaluate("document.querySelector('#status-text')?.textContent.includes('0 из 1')"))
+        click("organize-open")
+        wait_for(lambda: evaluate("!!document.querySelector('.org-check')"))
+        click("org-apply")
+        wait_for(lambda: evaluate("document.querySelector('#org-feedback').textContent.includes('Скопировано файлов: 1') && !document.querySelector('#org-undo').classList.contains('hidden')"))
+        dst, = (server.root / "_ЛЕС_Раскладка").rglob("example.txt")
+        dst.write_text("Edited copy")
+        click("org-undo")
+        wait_for(lambda: evaluate("document.querySelector('#org-feedback').textContent.includes('Требуют проверки: 1') && !document.querySelector('#org-undo').disabled"))
+        assert dst.read_text() == "Edited copy"
+        dst.write_text("Before")
+        click("org-undo")
+        wait_for(lambda: evaluate("document.querySelector('#org-feedback').textContent.includes('Отменено: 1')"))
+        assert not dst.exists() and (server.root / "example.txt").read_text() == "Before"
+    with_browser(chrome, base, journey)
 
 
 def digest(path):

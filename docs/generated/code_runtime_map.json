@@ -1764,6 +1764,54 @@
       "status": "PRODUCT_REACHABLE"
     },
     {
+      "inbound": [],
+      "lines": 52,
+      "module": "docs.acceptance.search-coverage-970.probe",
+      "outbound": [],
+      "path": "docs/acceptance/search-coverage-970/probe.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 133,
+      "module": "forest.tests.browser_journey",
+      "outbound": [],
+      "path": "forest/tests/browser_journey.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 112,
+      "module": "forest.tests.native_browser_journey",
+      "outbound": [],
+      "path": "forest/tests/native_browser_journey.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 311,
+      "module": "forest.tests.test_forest",
+      "outbound": [],
+      "path": "forest/tests/test_forest.py",
+      "status": "TEST_OR_TOOL_ONLY"
+    },
+    {
+      "inbound": [],
+      "lines": 200,
+      "module": "forest.tools.les-embed",
+      "outbound": [],
+      "path": "forest/tools/les-embed.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
+      "lines": 188,
+      "module": "forest.tools.les-llm",
+      "outbound": [],
+      "path": "forest/tools/les-llm.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
       "inbound": [
         "proxy/config.py",
         "proxy/light_boundary.py",
@@ -5757,7 +5805,7 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 941,
+      "lines": 958,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
@@ -5932,7 +5980,7 @@
     },
     {
       "inbound": [],
-      "lines": 98,
+      "lines": 114,
       "module": "tests.test_light_native_core",
       "outbound": [
         "backend/inference/lexical_tokens.py",
@@ -5944,7 +5992,7 @@
     },
     {
       "inbound": [],
-      "lines": 274,
+      "lines": 275,
       "module": "tests.test_light_native_dataset_reader",
       "outbound": [
         "backend/document_catalog.py",
@@ -6219,7 +6267,7 @@
     },
     {
       "inbound": [],
-      "lines": 117,
+      "lines": 118,
       "module": "tests.test_light_native_intake",
       "outbound": [
         "backend/document_catalog.py",
@@ -6382,7 +6430,7 @@
     },
     {
       "inbound": [],
-      "lines": 51,
+      "lines": 59,
       "module": "tests.test_light_native_parser_package",
       "outbound": [
         "tools/native_asset.py"
@@ -6543,7 +6591,7 @@
     },
     {
       "inbound": [],
-      "lines": 330,
+      "lines": 343,
       "module": "tests.test_light_native_runtime",
       "outbound": [
         "backend/light_processes.py",
@@ -7438,7 +7486,7 @@
         "tests/test_light_frontend_assets.py",
         "tools/build_light_package.py"
       ],
-      "lines": 126,
+      "lines": 128,
       "module": "tools.build_light_frontend",
       "outbound": [
         "tools/__init__.py"
@@ -8089,13 +8137,13 @@
   "routes": [],
   "schema": "les.code-runtime-map.v1",
   "summary": {
-    "dormant_candidates": 0,
+    "dormant_candidates": 5,
     "parse_warnings": 0,
     "product_reachable": 100,
     "registered_api_routes": 0,
-    "test_or_tool_only": 371,
-    "tracked_python_files": 471,
-    "tracked_python_lines": 95474
+    "test_or_tool_only": 372,
+    "tracked_python_files": 477,
+    "tracked_python_lines": 96528
   },
   "warnings": []
 }

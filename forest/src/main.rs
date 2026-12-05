@@ -1,26 +1,5 @@
-mod api;
-mod db;
-mod engineering;
-mod indexer;
-mod journal;
-mod llm;
-mod model;
-mod neural;
-mod organizer;
-mod rag_bridge;
-mod semantic;
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex, RwLock};
-
-use crate::api::AppState;
-use crate::llm::LocalLlm;
-use crate::model::IndexProgress;
-use crate::neural::NeuralEmbedder;
-use crate::rag_bridge::RagBridge;
-use crate::semantic::{NeuralIndex, VectorIndex};
 
 fn parse_args() -> (PathBuf, Vec<IpAddr>, u16, PathBuf, Option<String>, Option<PathBuf>, bool) {
     let mut args = std::env::args().skip(1);
@@ -96,70 +75,7 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let root = root.canonicalize().expect("Не удалось открыть выбранную папку");
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent).expect("Не удалось создать каталог индекса");
-    }
-    // All Forest writers share this lease; use a sidecar to keep SQLite's own locks independent.
-    let mut lease_path = db_path.as_os_str().to_owned();
-    lease_path.push(".lock");
-    let lease = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
-        .open(lease_path).expect("Не удалось открыть блокировку индекса");
-    lease.try_lock().expect("Этот индекс уже открыт другим экземпляром Леса");
-    let conn = db::init_db(&db_path).expect("Не удалось открыть SQLite индекс");
-    let seed: u64 = conn.query_row("SELECT abs(random() >> 1)", [], |r| r.get(0)).expect("Версия индекса");
-    let db_arc = Arc::new(Mutex::new(conn));
-    let vectors = Arc::new(RwLock::new(VectorIndex::new()));
-    let neural = Arc::new(RwLock::new(NeuralIndex::new()));
-    let embedder = Arc::new(NeuralEmbedder::new());
-    let llm = Arc::new(LocalLlm::new());
-    let rag = Arc::new(RagBridge::new(les_url, les_db));
-    let semantic_enabled = Arc::new(AtomicBool::new(semantic_auto));
-    let generation = Arc::new(AtomicU64::new(seed));
-    let progress = Arc::new(RwLock::new(IndexProgress {
-        started_generation: None,
-        completed_generation: None,
-        phase: "scanning".to_string(),
-        root: root.to_string_lossy().to_string(),
-        total_files: 0,
-        total_size: 0,
-        text_extracted: 0,
-        text_total: 0,
-        ocr_done: 0,
-        ocr_total: 0,
-        neural_done: 0,
-        neural_total: 0,
-        vec_bytes: 0,
-        semantic_enabled: semantic_auto,
-        db_bytes: 0,
-        dup_files: 0,
-        dup_groups: 0,
-        dup_wasted_bytes: 0,
-        scan_ms: 0,
-        extract_ms: 0,
-        ocr_ms: 0,
-        neural_ms: 0,
-        species: vec![],
-        groves: vec![],
-    }));
-
-    let state = Arc::new(AppState {
-        root: Arc::new(RwLock::new(root.clone())),
-        db_path: db_path.clone(),
-        db: db_arc,
-        vectors,
-        neural,
-        embedder,
-        llm,
-        rag,
-        semantic_enabled,
-        progress,
-        generation,
-        index_worker: Arc::new(Mutex::new(())),
-    });
-
-    api::spawn_reindex(&state, root.clone());
-    let app = api::build_router(state);
+    let app = les_forest::router(root.clone(), db_path, les_url, les_db, semantic_auto, false).expect("Не удалось открыть локальный лес");
     println!("====================================================");
     println!("  ЛЕС 0.2.1 · Нейро-векторы int8 + OCR + Автосортировка");
     println!("  Полигон (read-only): {}", root.display());

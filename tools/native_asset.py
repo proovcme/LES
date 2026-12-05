@@ -20,7 +20,7 @@ def source_digest(component,root=ROOT):
     SPECS[component]
     root = root.resolve()
     paths = {root/'config/version.json'}
-    for folder in ('core',component, *(['vector'] if component == 'api' else [])):
+    for folder in ('core',component, *(['vector', 'forest'] if component == 'api' else [])):
         crate = root / folder
         sources = list((crate/'src').rglob('*.rs'))
         if (crate/'build.rs').is_file():
