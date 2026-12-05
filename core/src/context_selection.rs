@@ -270,17 +270,22 @@ fn select_units(request: &Value, model_pack: bool) -> Result<Value, &'static str
                     0.0
                 }
             } else {
-                let prior = if u.get("rank") == Some(&Value::Null) {
-                    // A document-level hit is weaker than an exact unit hit:
-                    // it contributes only where this original unit matches the
-                    // question. Source membership alone never admits a unit.
-                    u["source_rank"]
+                let cov = coverage(&body[i]);
+                if u.get("rank") == Some(&Value::Null) {
+                    let base = u["source_rank"]
                         .as_u64()
-                        .map_or(0.0, |rank| 10.0 / (10.0 + rank as f64) * coverage(&body[i]))
+                        .map_or(0.0, |rank| 10.0 / (10.0 + rank as f64));
+                    if total_weight == 0.0 {
+                        // Purely semantic pool (no literal query terms anywhere):
+                        // keep document-prior neighbors instead of dropping all to 0.
+                        0.25 * base
+                    } else {
+                        0.50 * (base * cov) + 0.50 * cov
+                    }
                 } else {
-                    10.0 / (10.0 + rank)
-                };
-                0.35 * prior + 0.65 * coverage(&body[i])
+                    let prior = 10.0 / (10.0 + rank);
+                    0.50 * prior + 0.50 * cov
+                }
             }
         })
         .collect();
@@ -637,6 +642,21 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["unit_id"], "located");
         assert!(rows[0]["rank"].is_null());
+    }
+    #[test]
+    fn semantic_query_without_lexical_overlap_preserves_document_prior() {
+        let mut neighbor = unit("n1", "Калькуляция отделочных работ 4850000 руб.", 0);
+        neighbor["rank"] = Value::Null;
+        neighbor["source_rank"] = json!(0);
+        let result = select(&json!({
+            "question": "стоимость ремонта помещения",
+            "units": [neighbor],
+            "max_chars": 4000
+        }))
+        .unwrap();
+        let rows = result["units"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["unit_id"], "n1");
     }
     #[test]
     fn equal_search_excerpts_do_not_collapse_unread_originals() {

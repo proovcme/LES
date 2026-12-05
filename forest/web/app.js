@@ -1135,3 +1135,69 @@ renderTable = function wrappedWithTopics(hits) {
   renderTopicsAndHints();
   syncTopicVisualFilter();
 };
+
+// Unified LES RAG navigation & dataset bridge
+async function loadRagContext() {
+  try {
+    const res = await fetch('/api/rag/context');
+    if (!res.ok) return;
+    const ctx = await res.json();
+    const base = (ctx.les_url || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+    document.querySelectorAll('[data-les-route]').forEach((a) => {
+      const route = a.getAttribute('data-les-route') || '/app/';
+      a.setAttribute('href', `${base}${route}`);
+    });
+
+    const sec = document.getElementById('rag-datasets-section');
+    const list = document.getElementById('rag-datasets-list');
+    if (!sec || !list) return;
+    const datasets = Array.isArray(ctx.datasets) ? ctx.datasets : [];
+    if (!datasets.length) {
+      sec.classList.add('hidden');
+      return;
+    }
+    sec.classList.remove('hidden');
+    list.innerHTML = datasets.map((ds) => {
+      const counts = `${ds.indexed_count}/${ds.document_count} в индексе · ${ds.chunk_count} фрагм.`;
+      const pathAttr = ds.root_path ? `data-rag-root="${escapeHtml(ds.root_path)}"` : '';
+      const title = ds.root_path ? `Открыть папку набора: ${ds.root_path}` : 'Набор LES RAG (папка не привязана)';
+      return `<button type="button" class="nav-dataset-btn" ${pathAttr} title="${escapeHtml(title)}">
+        <strong>${escapeHtml(ds.name)}</strong>
+        <span>${escapeHtml(counts)}</span>
+      </button>`;
+    }).join('');
+
+    list.querySelectorAll('[data-rag-root]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rootPath = btn.getAttribute('data-rag-root');
+        if (!rootPath) return;
+        await fetch('/api/switch-root', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: rootPath }),
+        });
+        state.forestLoaded = false;
+        pollStatus();
+      });
+    });
+  } catch (_) {
+    // Graceful standalone mode when LES RAG catalog is not present
+  }
+}
+
+const mobileNavBtn = document.getElementById('mobile-nav-btn');
+const lesNav = document.getElementById('les-nav');
+if (mobileNavBtn && lesNav) {
+  mobileNavBtn.addEventListener('click', () => {
+    const open = lesNav.classList.toggle('mobile-open');
+    mobileNavBtn.setAttribute('aria-expanded', String(open));
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && lesNav.classList.contains('mobile-open')) {
+      lesNav.classList.remove('mobile-open');
+      mobileNavBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
+loadRagContext();

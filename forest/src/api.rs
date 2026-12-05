@@ -18,6 +18,7 @@ use crate::llm::LocalLlm;
 use crate::model::{ForestPayload, IndexProgress};
 use crate::neural::NeuralEmbedder;
 use crate::organizer::{self, ApplyRequest, ApplyResult, OrganizePlan};
+use crate::rag_bridge::{RagBridge, RagContextPayload};
 use crate::semantic::{NeuralIndex, VectorIndex};
 
 pub struct AppState {
@@ -28,6 +29,7 @@ pub struct AppState {
     pub neural: Arc<RwLock<NeuralIndex>>,
     pub embedder: Arc<NeuralEmbedder>,
     pub llm: Arc<LocalLlm>,
+    pub rag: Arc<RagBridge>,
     pub progress: Arc<RwLock<IndexProgress>>,
     pub generation: Arc<AtomicU64>,
 }
@@ -57,6 +59,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/thicket.js", get(serve_thicket_js))
         .route("/forest3d.js", get(serve_forest3d_js))
         .route("/api/roots", get(api_roots))
+        .route("/api/rag/context", get(api_rag_context))
         .route("/api/status", get(api_status))
         .route("/api/forest", get(api_forest))
         .route("/api/search", get(api_search))
@@ -119,6 +122,10 @@ async fn api_roots() -> Json<Vec<PathBuf>> {
         .flat_map(|home| ["Downloads","Desktop","Documents"].map(|name| home.join(name)))
         .filter(|path| path.is_dir()).collect();
     Json(roots)
+}
+
+async fn api_rag_context(State(state): State<Arc<AppState>>) -> Json<RagContextPayload> {
+    Json(state.rag.load_context())
 }
 
 async fn api_status(State(state): State<Arc<AppState>>) -> Json<IndexProgress> {

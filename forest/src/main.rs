@@ -7,6 +7,7 @@ mod llm;
 mod model;
 mod neural;
 mod organizer;
+mod rag_bridge;
 mod semantic;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -18,13 +19,16 @@ use crate::api::AppState;
 use crate::llm::LocalLlm;
 use crate::model::IndexProgress;
 use crate::neural::NeuralEmbedder;
+use crate::rag_bridge::RagBridge;
 use crate::semantic::{NeuralIndex, VectorIndex};
 
-fn parse_args() -> (PathBuf, Vec<IpAddr>, u16, PathBuf) {
+fn parse_args() -> (PathBuf, Vec<IpAddr>, u16, PathBuf, Option<String>, Option<PathBuf>) {
     let mut args = std::env::args().skip(1);
     let mut root = std::env::home_dir().expect("Домашняя папка недоступна").join("Downloads");
     let mut hosts: Vec<IpAddr> = Vec::new();
     let mut port: u16 = 7890;
+    let mut les_url: Option<String> = None;
+    let mut les_db: Option<PathBuf> = None;
     let local_db = PathBuf::from(".les-forest/index.db");
     let previous_db = PathBuf::from("../.les-forest/index.db");
     let mut db_path = if !local_db.exists() && PathBuf::from("src/indexer.rs").is_file() && previous_db.is_file() {
@@ -61,18 +65,28 @@ fn parse_args() -> (PathBuf, Vec<IpAddr>, u16, PathBuf) {
                     db_path = PathBuf::from(v);
                 }
             }
+            "--les-url" => {
+                if let Some(v) = args.next() {
+                    les_url = Some(v);
+                }
+            }
+            "--les-db" => {
+                if let Some(v) = args.next() {
+                    les_db = Some(PathBuf::from(v));
+                }
+            }
             _ => {}
         }
     }
     if hosts.is_empty() {
         hosts.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
-    (root, hosts, port, db_path)
+    (root, hosts, port, db_path, les_url, les_db)
 }
 
 #[tokio::main]
 async fn main() {
-    let (root, hosts, port, db_path) = parse_args();
+    let (root, hosts, port, db_path, les_url, les_db) = parse_args();
     if !root.exists() {
         eprintln!("Ошибка: папка не найдена: {}", root.display());
         std::process::exit(1);
@@ -95,6 +109,7 @@ async fn main() {
     let neural = Arc::new(RwLock::new(NeuralIndex::new()));
     let embedder = Arc::new(NeuralEmbedder::new());
     let llm = Arc::new(LocalLlm::new());
+    let rag = Arc::new(RagBridge::new(les_url, les_db));
     let generation = Arc::new(AtomicU64::new(seed));
     let progress = Arc::new(RwLock::new(IndexProgress {
         started_generation: None,
@@ -128,6 +143,7 @@ async fn main() {
         neural,
         embedder,
         llm,
+        rag,
         progress,
         generation,
         index_worker: Arc::new(Mutex::new(())),
