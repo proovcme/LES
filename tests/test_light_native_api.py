@@ -949,6 +949,11 @@ def test_folder_workspace_shares_origin_without_qdrant(gateway):
     original.write_text('Исходная высота 17 метров.', encoding='utf-8')
     assert client.get('/folders/').status_code == 200
     assert client.get('/folders/app.js').status_code == 200
+    renderer = client.get('/folders/forest3d.js').text
+    for module in ('three.module.min.js', 'OrbitControls.js'):
+        assert f"./vendor/{module}" in renderer
+        assert 'application/javascript' in client.get(f'/folders/vendor/{module}').headers['content-type']
+    assert 'https://' not in renderer
     assert client.post('/folders/api/switch-root', json={'path':str(folder)}).status_code == 202
     wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready')
     hit = client.get('/folders/api/search', params={'q':'высота'}).json()['hits'][0]

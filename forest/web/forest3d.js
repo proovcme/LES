@@ -283,8 +283,8 @@ export class FirstPersonForest {
     if (this.ready) return;
     try {
       const [threeMod, orbitMod] = await Promise.all([
-        import('https://esm.sh/three@0.170.0'),
-        import('https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js'),
+        import('./vendor/three.module.min.js'),
+        import('./vendor/OrbitControls.js'),
       ]);
       this.THREE = threeMod;
       this.OrbitControls = orbitMod.OrbitControls;

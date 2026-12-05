@@ -19,3 +19,5 @@ cargo run --locked --release --manifest-path forest/Cargo.toml -- --root "/path/
 Версия модуля указана в `forest/config/version.json`. Для проверки с закешированными зависимостями выполните `make -C forest verify test`. Перед отправкой ветки применяется общий Git-хук репозитория. [Руководство разработчика](../docs/public/developer-guide.md)
 
 [Карта модулей](docs/CODE_MAP.md) · [Архитектура и API](docs/ARCHITECTURE.md) · [Проверка 0.2.1](docs/0.2.1.md)
+
+3D использует локальную копию Three.js 0.170.0 и OrbitControls из архива npm `three-0.170.0.tgz`. Единственное изменение в OrbitControls — относительный импорт. [Лицензия MIT](../licenses/Three-LICENSE.txt).

@@ -5817,7 +5817,7 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 958,
+      "lines": 963,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
@@ -8158,7 +8158,7 @@
     "registered_api_routes": 0,
     "test_or_tool_only": 372,
     "tracked_python_files": 478,
-    "tracked_python_lines": 96623
+    "tracked_python_lines": 96628
   },
   "warnings": []
 }

@@ -68,6 +68,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.js", get(serve_app_js))
         .route("/thicket.js", get(serve_thicket_js))
         .route("/forest3d.js", get(serve_forest3d_js))
+        .route("/vendor/three.module.min.js", get(async || (
+            [(header::CONTENT_TYPE, "application/javascript")], include_str!("../web/vendor/three.module.min.js")
+        )))
+        .route("/vendor/OrbitControls.js", get(async || (
+            [(header::CONTENT_TYPE, "application/javascript")], include_str!("../web/vendor/OrbitControls.js")
+        )))
+        .route("/vendor/LICENSE.three", get(async || include_str!("../../licenses/Three-LICENSE.txt")))
         .route("/api/roots", get(api_roots))
         .route("/api/rag/context", get(api_rag_context))
         .route("/api/status", get(api_status))
