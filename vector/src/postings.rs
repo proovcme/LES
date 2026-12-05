@@ -1,7 +1,7 @@
 //! Incremental BM25 publication under the vector/document generation journal.
 use crate::{Result, Shard};
 use les_core::index_publication::Writer;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 impl Shard {
     pub fn content_root(&self) -> PathBuf {

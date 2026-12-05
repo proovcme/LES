@@ -1298,7 +1298,7 @@
         "tests/test_light_native_workbook.py",
         "tools/light_document_worker.py"
       ],
-      "lines": 536,
+      "lines": 534,
       "module": "backend.qdrant_nodes",
       "outbound": [
         "backend/__init__.py",
@@ -3861,7 +3861,7 @@
         "tests/test_light_native_harness_loop.py",
         "tests/test_light_native_research.py"
       ],
-      "lines": 93,
+      "lines": 98,
       "module": "proxy.services.native_research_loop_service",
       "outbound": [
         "backend/native_core.py",
@@ -8158,7 +8158,7 @@
     "registered_api_routes": 0,
     "test_or_tool_only": 372,
     "tracked_python_files": 478,
-    "tracked_python_lines": 96620
+    "tracked_python_lines": 96623
   },
   "warnings": []
 }

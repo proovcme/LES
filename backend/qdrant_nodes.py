@@ -32,11 +32,9 @@ class QdrantNodes:
                         raise
             if prepared is None:
                 clean, quality = support._sanitize_embedding_text(text)
-                if len(clean) < support.FINAL_MIN_CHUNK:
-                    continue
-                parts = ((i, part, int(len_fn(part))) for i, part in enumerate(
-                    support._split_to_embedding_budget(clean, budget=budget, len_fn=len_fn))
-                    if len(part) >= support.FINAL_MIN_CHUNK)
+                split = support._split_to_embedding_budget(clean, budget=budget, len_fn=len_fn)
+                parts = ((i, part, int(len_fn(part))) for i, part in enumerate(split)
+                         if len(part) >= support.FINAL_MIN_CHUNK or i == len(split) - 1)
             else:
                 quality = prepared["quality"]
                 parts = ((p["ord"], p["text"], p["length"]) for p in prepared["parts"])

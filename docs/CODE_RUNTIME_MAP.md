@@ -19,7 +19,7 @@
 | Метрика | Значение |
 | --- | --- |
 | Python-файлов под git | 478 |
-| Строк Python | 96620 |
+| Строк Python | 96623 |
 | PRODUCT_REACHABLE | 100 |
 | TEST_OR_TOOL_ONLY | 372 |
 | DORMANT_CANDIDATE | 6 |
@@ -48,7 +48,7 @@
 | backend/qdrant_support.py | 568 | 26 |
 | proxy/services/project_table_registry_service.py | 564 | 1 |
 | proxy/services/pd_rd_manifest_service.py | 559 | 4 |
-| backend/qdrant_nodes.py | 536 | 11 |
+| backend/qdrant_nodes.py | 534 | 11 |
 | proxy/services/electrical_materials_service.py | 528 | 1 |
 | backend/mail_ingest.py | 510 | 6 |
 | proxy/services/electrical_evidence_summary_service.py | 484 | 1 |
