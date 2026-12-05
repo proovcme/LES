@@ -110,9 +110,10 @@ pub fn merge(
         }
         lists.push(list);
     }
+    let full_limit = records.len().max(limit);
     let hits = if method == "rrf" {
         ranks(&json!({"action":"fuse","channels":lists.iter().map(|c|c.iter().map(|p|&p.0).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "rank_constant":constant,"limit":limit}))?["hits"].as_array().ok_or("FUSION_RESULT_INVALID")?.clone()
+            "rank_constant":constant,"limit":full_limit}))?["hits"].as_array().ok_or("FUSION_RESULT_INVALID")?.clone()
     } else {
         // Standard DBSF: sample deviation, +/-3 sigma endpoints, no clipping.
         let mut scores = HashMap::<String, (Value, f64, usize)>::new();
@@ -152,17 +153,49 @@ pub fn merge(
         scores.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
         scores
             .into_iter()
-            .take(limit)
+            .take(full_limit)
             .map(|(id, score, _)| json!([id, score]))
             .collect()
     };
-    hits.into_iter().map(|hit| {
-        let key=hit[0].to_string();
-        let mut point=records.remove(&key).ok_or("FUSION_RESULT_INVALID")?;
-        point["score"]=hit[1].clone();
-        point["retrieval_fusion"]=json!({"schema":"les.retrieval-fusion.v1","method":method,"channels":provenance.remove(&key).unwrap_or_default()});
-        Ok(point)
-    }).collect()
+    let all_points: Vec<Value> = hits
+        .into_iter()
+        .map(|hit| {
+            let key = hit[0].to_string();
+            let mut point = records.remove(&key).ok_or("FUSION_RESULT_INVALID")?;
+            point["score"] = hit[1].clone();
+            point["retrieval_fusion"] = json!({"schema":"les.retrieval-fusion.v1","method":method,"channels":provenance.remove(&key).unwrap_or_default()});
+            Ok(point)
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    // Multi-document coverage: when multiple distinct documents match a folder query,
+    // admit each document's best-ranked hit first before one long document fills the
+    // entire shortlist. Single-document queries keep all chunks in exact fused order.
+    let doc_key = |p: &Value| -> Option<(String, String)> {
+        let name = p["payload"]["file_name"].as_str()?;
+        let ds = p["payload"]["dataset_id"].as_str().unwrap_or("");
+        Some((ds.to_owned(), name.to_owned()))
+    };
+    let distinct_docs: HashSet<_> = all_points.iter().filter_map(doc_key).collect();
+    if distinct_docs.len() > 1 && all_points.len() > limit {
+        let mut seen_docs = HashSet::new();
+        let mut first_per_doc = Vec::with_capacity(distinct_docs.len().min(limit));
+        let mut rest = Vec::with_capacity(all_points.len());
+        for p in all_points {
+            if let Some(dk) = doc_key(&p) {
+                if seen_docs.insert(dk) {
+                    first_per_doc.push(p);
+                    continue;
+                }
+            }
+            rest.push(p);
+        }
+        first_per_doc.extend(rest);
+        first_per_doc.truncate(limit);
+        Ok(first_per_doc)
+    } else {
+        Ok(all_points.into_iter().take(limit).collect())
+    }
 }
 
 pub fn execute(request: &Value) -> Result<Value> {

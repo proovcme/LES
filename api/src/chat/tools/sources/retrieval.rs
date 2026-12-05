@@ -81,45 +81,52 @@ fn a_continuation_never_silently_reads_another_index_generation() {
     );
 }
 
-/// A materialized page view replaces all its search chunks at read time. Count
-/// that page once *before* applying the document quota and shortlist limit.
-/// Pages without such a view keep their separate chunks and continuations.
+/// Keep distinct ranked hits on the same PDF page so two different facts on one
+/// page are never collapsed away before answer assembly; deduplicate only
+/// identical materialized Word reading units or identical PDF page text.
 fn reading_units(points: &[Value]) -> Vec<Value> {
-    let page = |p: &Value| {
+    let word_key = |p: &Value| {
         let p = &p["payload"];
-        if let Some(unit) = p["source_unit_id"].as_u64() {
-            return Some(
-                json!([
-                    p["dataset_id"],
-                    p["file_name"],
-                    p["source_sha256"],
-                    "word",
-                    unit
-                ])
-                .to_string(),
-            );
-        }
-        p["page"].as_u64().map(|page| {
-            json!([p["dataset_id"], p["file_name"], p["source_sha256"], page]).to_string()
+        p["source_unit_id"].as_u64().map(|unit| {
+            json!([
+                p["dataset_id"],
+                p["file_name"],
+                p["source_sha256"],
+                "word",
+                unit
+            ])
+            .to_string()
         })
     };
-    let materialized: std::collections::HashSet<_> = points
+    let materialized_word: std::collections::HashSet<_> = points
         .iter()
-        .filter(|p| {
-            (p["payload"]["word_reading_schema"] == "les.document-reading.v1")
-                || (p["payload"]["pdf_page_view_schema"] == "les.pdf-page-view.v1"
-                    && p["payload"]["pdf_page_view"]
-                        .as_str()
-                        .is_some_and(|v| !v.is_empty()))
-        })
-        .filter_map(&page)
+        .filter(|p| p["payload"]["word_reading_schema"] == "les.document-reading.v1")
+        .filter_map(&word_key)
         .collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen_word = std::collections::HashSet::new();
+    let mut seen_pdf_text = std::collections::HashSet::new();
     points
         .iter()
-        .filter(|p| match page(p) {
-            Some(key) if materialized.contains(&key) => seen.insert(key),
-            _ => true,
+        .filter(|p| {
+            if let Some(key) = word_key(p) {
+                if materialized_word.contains(&key) {
+                    return seen_word.insert(key);
+                }
+            }
+            let payload = &p["payload"];
+            if let Some(page) = payload["page"].as_u64() {
+                let text = payload["text"].as_str().unwrap_or("").trim();
+                let key = json!([
+                    payload["dataset_id"],
+                    payload["file_name"],
+                    payload["source_sha256"],
+                    page,
+                    text
+                ])
+                .to_string();
+                return seen_pdf_text.insert(key);
+            }
+            true
         })
         .cloned()
         .collect()
@@ -1070,8 +1077,9 @@ fn indexed_neighbors(mut points: Vec<Value>, hydrated: &Value) -> Vec<Value> {
             neighbours.push(point.clone());
         }
     }
-    let insertion = points.len().min(6);
-    points.splice(insertion..insertion, neighbours);
+    // Append neighbors AFTER direct hits so neighbor expansion only uses remaining
+    // budget and never evicts a lower-ranked direct hit (e.g. 7th hit).
+    points.extend(neighbours);
     points
 }
 

@@ -149,6 +149,8 @@ pub struct IndexProgress {
     pub neural_done: usize,
     pub neural_total: usize,
     pub vec_bytes: u64,
+    pub semantic_enabled: bool,
+    pub db_bytes: u64,
     pub dup_files: usize,
     pub dup_groups: usize,
     pub dup_wasted_bytes: u64,

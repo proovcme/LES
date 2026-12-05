@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -164,6 +164,7 @@ pub fn run_full_index(
     neural: Arc<RwLock<NeuralIndex>>,
     embedder: Arc<NeuralEmbedder>,
     llm: Arc<LocalLlm>,
+    semantic_enabled: Arc<AtomicBool>,
     progress: Arc<RwLock<IndexProgress>>,
     generation: Arc<AtomicU64>,
     my_gen: u64,
@@ -669,8 +670,9 @@ pub fn run_full_index(
         return;
     }
 
-    // Phase 3: Lightweight Neural int8 Embeddings (384 bytes/file) on Apple M4 GPU
-    if embedder.is_available() && total_files > 0 {
+    // Phase 3: Full neural int8 embeddings — opt-in only (not run automatically on folder open).
+    let run_semantic = semantic_enabled.load(Ordering::SeqCst);
+    if run_semantic && embedder.is_available() && total_files > 0 {
         let neural_start = Instant::now();
         let all_docs = {
             let conn = db_conn.lock().unwrap();
@@ -794,10 +796,17 @@ pub fn run_full_index(
     if is_stale() {
         return;
     }
+    // Truncate SQLite WAL after indexing so repeated reindex of unchanged files
+    // does not accumulate unbounded WAL bytes on disk.
+    if let Ok(conn) = db_conn.lock() {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
     let vbytes = neural.read().unwrap().total_bytes();
+    let sem_on = semantic_enabled.load(Ordering::SeqCst);
     {
         let mut p = progress.write().unwrap();
-        p.neural_total = total_files;
+        p.neural_total = if sem_on { total_files } else { 0 };
+        p.semantic_enabled = sem_on;
         p.completed_generation = Some(my_gen);
         p.phase = "ready".to_string();
         p.text_extracted = text_total;
@@ -1201,7 +1210,7 @@ fn normalize_version_stem(filename: &str) -> String {
     kept.join("_")
 }
 
-fn extract_file_text(id: i64, path: &Path, ext: &str) -> TextBatchItem {
+pub(crate) fn extract_file_text(id: i64, path: &Path, ext: &str) -> TextBatchItem {
     let extracted: Result<String, ()> = std::panic::catch_unwind(|| match ext {
         "dwg" => engineering::extract_dwg(path),
         "dxf" => engineering::extract_dxf(path),

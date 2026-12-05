@@ -503,9 +503,30 @@ async function pollStatus() {
     }
     const navHint = document.getElementById('nav-status-hint');
     if (navHint) {
-      navHint.textContent = st.phase === 'ready'
-        ? `${st.total_files.toLocaleString('ru-RU')} файлов`
-        : els.statusText.textContent;
+      const dbPart = st.db_bytes ? ` · база ${fmtBytes(st.db_bytes)}` : '';
+      const covPart = st.text_total > 0 && st.text_extracted < st.text_total
+        ? `текст ${st.text_extracted}/${st.text_total}`
+        : `${st.total_files.toLocaleString('ru-RU')} файлов`;
+      navHint.textContent = `${covPart}${dbPart}`;
+    }
+    const semBtn = document.getElementById('semantic-enable-btn');
+    const semLbl = document.getElementById('semantic-state-label');
+    const semSz = document.getElementById('semantic-size-label');
+    if (semBtn && semLbl) {
+      if (st.semantic_enabled) {
+        semLbl.textContent = st.phase === 'embedding'
+          ? `Смысловой индекс: ${st.neural_done}/${st.neural_total}`
+          : 'Смысловой индекс: включён';
+        semBtn.classList.add('enabled');
+        semBtn.disabled = true;
+      } else {
+        semLbl.textContent = 'Смысловой индекс: выкл · Включить';
+        semBtn.classList.remove('enabled');
+        semBtn.disabled = false;
+      }
+      if (semSz) {
+        semSz.textContent = st.db_bytes ? `Индекс на диске: ${fmtBytes(st.db_bytes)}` : '';
+      }
     }
 
     renderIndexPanel(st);
@@ -1285,3 +1306,73 @@ if (mobileNavBtn && lesNav) {
 }
 
 loadRagContext();
+
+// Opt-in full semantic index toggle
+const semanticEnableBtn = document.getElementById('semantic-enable-btn');
+if (semanticEnableBtn) {
+  semanticEnableBtn.addEventListener('click', async () => {
+    semanticEnableBtn.disabled = true;
+    const lbl = document.getElementById('semantic-state-label');
+    if (lbl) lbl.textContent = 'Запуск смыслового индекса…';
+    await fetch('/api/semantic/enable', { method: 'POST' });
+    pollStatus();
+  });
+}
+
+// Direct question on selected file (works even for non-Qdrant / unindexed files)
+const inspAskForm = document.getElementById('insp-ask-form');
+const inspAskInput = document.getElementById('insp-ask-input');
+const inspAskResult = document.getElementById('insp-ask-result');
+const inspAskSubmit = document.getElementById('insp-ask-submit');
+const ASK_DRAFT_KEY = 'les.forest.ask.draft';
+if (inspAskInput) {
+  try {
+    const saved = sessionStorage.getItem(ASK_DRAFT_KEY);
+    if (saved) inspAskInput.value = saved;
+  } catch (_) {}
+  inspAskInput.addEventListener('input', () => {
+    try { sessionStorage.setItem(ASK_DRAFT_KEY, inspAskInput.value); } catch (_) {}
+  });
+}
+if (inspAskForm && inspAskInput && inspAskResult && inspAskSubmit) {
+  inspAskForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = state.selectedId;
+    const q = inspAskInput.value.trim();
+    if (!id || !q) return;
+    inspAskSubmit.disabled = true;
+    inspAskSubmit.textContent = 'Читаю…';
+    inspAskResult.classList.remove('hidden');
+    inspAskResult.innerHTML = '<p class="muted">Читаю выбранный оригинал и подбираю цитаты…</p>';
+    try {
+      const res = await fetch(`/api/file/${id}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q }),
+      });
+      if (!res.ok) {
+        inspAskResult.innerHTML = `<p class="muted">${escapeHtml(await res.text() || 'Не удалось прочитать файл')}</p>`;
+        return;
+      }
+      const data = await res.json();
+      const parts = [];
+      if (data.answer) {
+        parts.push(`<div class="ask-answer">${escapeHtml(data.answer)}</div>`);
+      } else {
+        parts.push('<p class="muted">Локальная модель ответа не запущена — показаны найденные цитаты из оригинала:</p>');
+      }
+      if (data.coverage_note) {
+        parts.push(`<p class="ask-coverage">${escapeHtml(data.coverage_note)}</p>`);
+      }
+      if (Array.isArray(data.citations) && data.citations.length) {
+        parts.push('<ul class="ask-citations">' + data.citations.map((c) =>
+          `<li><strong>[${c.index}] ${escapeHtml(c.locator)}</strong><p>${escapeHtml(c.text)}</p></li>`
+        ).join('') + '</ul>');
+      }
+      inspAskResult.innerHTML = parts.join('');
+    } finally {
+      inspAskSubmit.disabled = false;
+      inspAskSubmit.textContent = 'Спросить';
+    }
+  });
+}

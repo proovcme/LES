@@ -38,6 +38,27 @@ struct SummarizeReq<'a> {
     text: &'a str,
 }
 
+#[derive(Serialize)]
+pub struct AskPassage {
+    pub index: usize,
+    pub locator: String,
+    pub text: String,
+}
+
+#[derive(Serialize)]
+struct AskFileReq<'a> {
+    cmd: &'static str,
+    name: &'a str,
+    rel_path: &'a str,
+    question: &'a str,
+    passages: &'a [AskPassage],
+}
+
+#[derive(Deserialize)]
+struct AskFileResp {
+    answer: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct ReadyResp {
     ready: Option<bool>,
@@ -168,5 +189,35 @@ impl LocalLlm {
         }
         let resp: SummarizeResp = serde_json::from_str(&line).ok()?;
         resp.summary.filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn ask_file(
+        &self,
+        name: &str,
+        rel_path: &str,
+        question: &str,
+        passages: &[AskPassage],
+    ) -> Option<String> {
+        let script = self.script_path.as_ref()?;
+        let mut guard = self.worker.lock().ok()?;
+        let handle = Self::ensure_started(&mut guard, script)?;
+        let req = serde_json::to_string(&AskFileReq {
+            cmd: "ask_file",
+            name,
+            rel_path,
+            question,
+            passages,
+        })
+        .ok()?;
+        writeln!(handle.stdin, "{req}").ok()?;
+        handle.stdin.flush().ok()?;
+
+        let mut line = String::new();
+        if handle.stdout.read_line(&mut line).ok()? == 0 {
+            *guard = None;
+            return None;
+        }
+        let resp: AskFileResp = serde_json::from_str(&line).ok()?;
+        resp.answer.filter(|s| !s.trim().is_empty())
     }
 }

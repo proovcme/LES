@@ -64,6 +64,10 @@
       </div>
 
       <div class="nav-footer">
+        <button id="semantic-enable-btn" type="button" class="nav-semantic-btn" title="Включить полный смысловой индекс по папке (опционально)">
+          <span id="semantic-state-label">Смысловой индекс: выкл</span>
+          <small id="semantic-size-label"></small>
+        </button>
         <a class="nav-item" data-les-route="/app/?view=status" href="/app/?view=status">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h5l3-7 3 14 3-7h4"/></svg>
           <span>Состояние<small id="nav-status-hint" class="nav-status-hint"></small></span>
@@ -265,6 +269,15 @@
         <div id="insp-summary-box" class="insp-section hidden">
           <h3>Саммари</h3>
           <p id="insp-summary" class="insp-summary"></p>
+        </div>
+
+        <div id="insp-ask-section" class="insp-section">
+          <h3>Спросить по этому файлу</h3>
+          <form id="insp-ask-form" class="insp-ask-form">
+            <input id="insp-ask-input" type="text" placeholder="Задайте вопрос по выбранному оригиналу…" autocomplete="off" />
+            <button id="insp-ask-submit" type="submit" class="action-btn primary">Спросить</button>
+          </form>
+          <div id="insp-ask-result" class="insp-ask-result hidden"></div>
         </div>
 
         <div id="insp-media" class="insp-media hidden"></div>

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use axum::extract::{Path as AxumPath, Query, State};
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::db;
 use crate::indexer;
 use crate::journal;
-use crate::llm::LocalLlm;
+use crate::llm::{AskPassage, LocalLlm};
 use crate::model::{ForestPayload, IndexProgress};
 use crate::neural::NeuralEmbedder;
 use crate::organizer::{self, ApplyRequest, ApplyResult, OrganizePlan};
@@ -24,12 +24,14 @@ use crate::semantic::{NeuralIndex, VectorIndex};
 pub struct AppState {
     pub index_worker: Arc<Mutex<()>>,
     pub root: Arc<RwLock<PathBuf>>,
+    pub db_path: PathBuf,
     pub db: Arc<Mutex<Connection>>,
     pub vectors: Arc<RwLock<VectorIndex>>,
     pub neural: Arc<RwLock<NeuralIndex>>,
     pub embedder: Arc<NeuralEmbedder>,
     pub llm: Arc<LocalLlm>,
     pub rag: Arc<RagBridge>,
+    pub semantic_enabled: Arc<AtomicBool>,
     pub progress: Arc<RwLock<IndexProgress>>,
     pub generation: Arc<AtomicU64>,
 }
@@ -68,6 +70,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/file/{id}/reveal", post(api_file_reveal))
         .route("/api/file/{id}/open", post(api_file_open))
         .route("/api/file/{id}/summarize", post(api_file_summarize))
+        .route("/api/file/{id}/ask", post(api_file_ask))
+        .route("/api/semantic/enable", post(api_semantic_enable))
         .route("/api/switch-root", post(api_switch_root))
         .route("/api/reindex", post(api_reindex))
         .route("/api/organize/plan", get(api_organize_plan))
@@ -128,9 +132,21 @@ async fn api_rag_context(State(state): State<Arc<AppState>>) -> Json<RagContextP
     Json(state.rag.load_context())
 }
 
+fn measure_db_bytes(db_path: &Path) -> u64 {
+    let mut total = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    for suffix in ["-wal", "-shm"] {
+        let mut p = db_path.as_os_str().to_owned();
+        p.push(suffix);
+        total += std::fs::metadata(Path::new(&p)).map(|m| m.len()).unwrap_or(0);
+    }
+    total
+}
+
 async fn api_status(State(state): State<Arc<AppState>>) -> Json<IndexProgress> {
     let root = state.root.read().unwrap();
     let mut progress = state.progress.read().unwrap().clone();
+    progress.semantic_enabled = state.semantic_enabled.load(Ordering::SeqCst);
+    progress.db_bytes = measure_db_bytes(&state.db_path);
     if progress.started_generation != Some(state.generation.load(Ordering::SeqCst)) {
         progress.root = root.to_string_lossy().into_owned();
         progress.phase = "scanning".into();
@@ -353,6 +369,159 @@ async fn api_file_summarize(
     })))
 }
 
+#[derive(Deserialize)]
+struct AskFileBody {
+    question: String,
+}
+
+fn build_ask_passages(content: &str, question: &str) -> Vec<AskPassage> {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut blocks: Vec<(usize, usize, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut start_line = 1usize;
+    for (idx, line) in lines.iter().enumerate() {
+        let ln = idx + 1;
+        if !cur.is_empty() && cur.chars().count() + line.chars().count() > 750 {
+            blocks.push((start_line, ln.saturating_sub(1), cur.trim().to_string()));
+            cur.clear();
+            start_line = ln;
+        }
+        if !cur.is_empty() {
+            cur.push('\n');
+        }
+        cur.push_str(line);
+    }
+    if !cur.trim().is_empty() {
+        blocks.push((start_line, lines.len(), cur.trim().to_string()));
+    }
+
+    let q_terms: Vec<String> = question
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_owned)
+        .collect();
+
+    let mut scored: Vec<(usize, usize, usize, String)> = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(ord, (s, e, text))| {
+            let low = text.to_lowercase();
+            let hits = q_terms.iter().filter(|t| low.contains(t.as_str())).count();
+            (hits, ord, s, format!("Строки {s}–{e}\0{text}"))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.truncate(4);
+    scored.sort_by_key(|x| x.1);
+
+    scored
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, _, _, packed))| {
+            let (locator, text) = packed.split_once('\0').unwrap_or(("Фрагмент", ""));
+            AskPassage {
+                index: i + 1,
+                locator: locator.to_string(),
+                text: text.chars().take(1000).collect(),
+            }
+        })
+        .collect()
+}
+
+async fn api_file_ask(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<i64>,
+    Json(body): Json<AskFileBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let question = body.question.trim().to_string();
+    if question.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Введите вопрос по файлу".to_string()));
+    }
+    let detail = {
+        let conn = state.db.lock().unwrap();
+        db::load_file_detail(&conn, id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    let Some(detail) = detail else {
+        return Err((StatusCode::NOT_FOUND, "Файл не найден".to_string()));
+    };
+    let cur_root = state.root.read().unwrap().clone();
+    let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&detail.file.path)) else {
+        return Err((StatusCode::FORBIDDEN, "Доступ за пределы папки запрещён".to_string()));
+    };
+
+    // Read directly from the original file if it has not been indexed yet (no Qdrant import required).
+    let (full_text, read_mode) = if !detail.text_preview.trim().is_empty() {
+        (detail.text_preview.clone(), "indexed")
+    } else {
+        let ext = detail.file.ext.clone();
+        let path_clone = safe_path.clone();
+        let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &path_clone, &ext))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        (extracted.content, "direct_original")
+    };
+
+    let partial = matches!(detail.file.ext.as_str(), "pdf" | "dwg" | "dxf" | "ifc" | "rvt")
+        || detail.file.text_len > 6000;
+    let coverage_note = if full_text.trim().is_empty() {
+        "Текст из этого формата не извлечён (бинарный файл или скан без OCR).".to_string()
+    } else if detail.file.ext == "dwg" {
+        "Частичное чтение: извлечены текстовые надписи и слои чертежа DWG.".to_string()
+    } else if partial {
+        "Частичное чтение: проверены отобранные фрагменты оригинала (до 6 000 символов).".to_string()
+    } else {
+        "Прочитан весь текст оригинала.".to_string()
+    };
+
+    let citations = build_ask_passages(&full_text, &question);
+    let answer = if citations.is_empty() {
+        None
+    } else if state.llm.is_available() {
+        let llm = state.llm.clone();
+        let name = detail.file.name.clone();
+        let rel = detail.file.rel_path.clone();
+        let q = question.clone();
+        let pass_clone: Vec<AskPassage> = citations
+            .iter()
+            .map(|c| AskPassage {
+                index: c.index,
+                locator: c.locator.clone(),
+                text: c.text.clone(),
+            })
+            .collect();
+        tokio::task::spawn_blocking(move || llm.ask_file(&name, &rel, &q, &pass_clone))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    Ok(Json(serde_json::json!({
+        "id": detail.file.id,
+        "name": detail.file.name,
+        "rel_path": detail.file.rel_path,
+        "hash": detail.file.hash,
+        "read_mode": read_mode,
+        "partial": partial,
+        "coverage_note": coverage_note,
+        "citations": citations,
+        "answer": answer
+    })))
+}
+
+async fn api_semantic_enable(State(state): State<Arc<AppState>>) -> StatusCode {
+    state.semantic_enabled.store(true, Ordering::SeqCst);
+    let cur_root = state.root.read().unwrap().clone();
+    spawn_reindex(&state, cur_root);
+    StatusCode::ACCEPTED
+}
+
 pub fn spawn_reindex(state: &Arc<AppState>, root: PathBuf) {
     let next_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let db_conn = state.db.clone();
@@ -360,6 +529,7 @@ pub fn spawn_reindex(state: &Arc<AppState>, root: PathBuf) {
     let neural = state.neural.clone();
     let embedder = state.embedder.clone();
     let llm = state.llm.clone();
+    let semantic_enabled = state.semantic_enabled.clone();
     let progress = state.progress.clone();
     let generation = state.generation.clone();
     let worker = state.index_worker.clone();
@@ -367,7 +537,7 @@ pub fn spawn_reindex(state: &Arc<AppState>, root: PathBuf) {
         let _only_writer = worker.lock().unwrap();
         if generation.load(Ordering::SeqCst) != next_gen { return; }
         indexer::run_full_index(
-            root, db_conn, vectors, neural, embedder, llm, progress, generation, next_gen,
+            root, db_conn, vectors, neural, embedder, llm, semantic_enabled, progress, generation, next_gen,
         );
     });
 }

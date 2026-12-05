@@ -135,6 +135,33 @@ def handle_summarize(req):
     return {"summary": summary[:260]}
 
 
+def handle_ask_file(req):
+    name = req.get("name", "")
+    rel_path = req.get("rel_path", "")
+    question = str(req.get("question", "")).strip()
+    passages = req.get("passages", [])
+    ctx_blocks = []
+    for p in passages[:6]:
+        idx = p.get("index", 1)
+        loc = p.get("locator", "")
+        txt = str(p.get("text", ""))[:1200]
+        ctx_blocks.append(f"[{idx}] ({loc}):\n{txt}")
+    user_prompt = (
+        f"Документ: {name} ({rel_path})\n\n"
+        f"Проверенные фрагменты документа:\n" + "\n\n".join(ctx_blocks) + "\n\n"
+        f"Вопрос пользователя: {question}\n\n"
+        "Ответь на русском языке строго по приведённым фрагментам. "
+        "Указывай номера источников в квадратных скобках [1], [2]. "
+        "Если ответа нет во фрагментах — прямо скажи об этом."
+    )
+    answer = generate_text(
+        "Ты точный ассистент анализа документов ЛЕС. Опирайся только на данные фрагменты, ставь ссылки [1], [2], не выдумывай фактов.",
+        user_prompt,
+        max_tokens=360,
+    )
+    return {"answer": answer.strip()}
+
+
 def main():
     print(json.dumps({"ready": True}), flush=True)
     for line in sys.stdin:
@@ -148,6 +175,8 @@ def main():
                 res = handle_label_topics(req.get("clusters", []))
             elif cmd == "summarize":
                 res = handle_summarize(req)
+            elif cmd == "ask_file":
+                res = handle_ask_file(req)
             else:
                 res = {"error": f"unknown cmd: {cmd}"}
             print(json.dumps(res, ensure_ascii=False), flush=True)

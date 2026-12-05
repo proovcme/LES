@@ -188,7 +188,7 @@ pub fn prepare(request: &Value) -> Result<Value, &'static str> {
                     .or_default() += 1;
                 length += 1;
                 // Emit alphabetic sub-parts (len >= 4) of hyphenated word compounds (e.g. IP-видеокамера -> видеокамер)
-                // without splitting alphanumeric model/cable codes like AXIS-P1375, ПВ-1, or АБ-17.
+                // in SNOWBALL without mutating LEGACY or splitting alphanumeric codes like AXIS-P1375, ПВ-1, or АБ-17.
                 if tokenizer == SNOWBALL
                     && word.contains('-')
                     && !word.chars().any(|c| c.is_ascii_digit())
