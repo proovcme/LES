@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 LES Forest — Native Apple Silicon MLX GPU Neural Embedder (int8 quantized).
-Supports XLM-RoBERTa (intfloat/multilingual-e5-base 768-dim, intfloat/multilingual-e5-large 1024-dim)
-and BERT (intfloat/multilingual-e5-small 384-dim).
-Configure model via LES_EMBED_MODEL env var (default: intfloat/multilingual-e5-base).
+Default: mlx-community/bge-m3-mlx-fp16 (1024-dim BAAI/bge-m3, unified with LES RAG).
+Also supports deepvk/USER-bge-m3 (1024-dim), intfloat/multilingual-e5-base (768-dim),
+intfloat/multilingual-e5-large (1024-dim), and intfloat/multilingual-e5-small (384-dim).
+Configure model via LES_EMBED_MODEL env var.
 """
 
 import json
@@ -84,8 +85,9 @@ class EncoderLayer(nn.Module):
 
 
 class Encoder(nn.Module):
-    def __init__(self, cfg):
+    def __init__(self, cfg, pooling="cls"):
         super().__init__()
+        self.pooling = pooling
         self.embeddings = TransformerEmbeddings(cfg)
         self.layers = [EncoderLayer(cfg) for _ in range(cfg["num_hidden_layers"])]
 
@@ -94,8 +96,11 @@ class Encoder(nn.Module):
         x = self.embeddings(input_ids, attention_mask)
         for layer in self.layers:
             x = layer(x, mask)
-        m = attention_mask[:, :, None].astype(mx.float32)
-        pooled = mx.sum(x * m, axis=1) / mx.maximum(mx.sum(m, axis=1), 1e-9)
+        if self.pooling == "cls":
+            pooled = x[:, 0, :].astype(mx.float32)
+        else:
+            m = attention_mask[:, :, None].astype(mx.float32)
+            pooled = mx.sum(x.astype(mx.float32) * m, axis=1) / mx.maximum(mx.sum(m, axis=1), 1e-9)
         norm = mx.sqrt(mx.maximum(mx.sum(pooled * pooled, axis=1, keepdims=True), 1e-12))
         return pooled / norm
 
@@ -104,12 +109,18 @@ def map_hf_weights(raw_weights):
     mapped = {}
     for k, v in raw_weights.items():
         name = k
-        for pref in ("bert.", "roberta.", "xlm_roberta."):
+        for pref in ("model.", "bert.", "roberta.", "xlm_roberta."):
             if name.startswith(pref):
                 name = name[len(pref):]
-        if name.startswith("pooler.") or name.startswith("embeddings.position_ids"):
+        if (
+            name.startswith("pooler.")
+            or name.startswith("embeddings.position_ids")
+            or name.startswith("colbert_linear.")
+            or name.startswith("sparse_linear.")
+        ):
             continue
         name = name.replace("encoder.layer.", "layers.")
+        name = name.replace("encoder.layers.", "layers.")
         name = name.replace(".attention.self.", ".attention.")
         name = name.replace(".attention.output.dense.", ".attn_out.")
         name = name.replace(".attention.output.LayerNorm.", ".attn_norm.")
@@ -121,7 +132,7 @@ def map_hf_weights(raw_weights):
 
 
 def load_model():
-    repo_id = os.environ.get("LES_EMBED_MODEL", "intfloat/multilingual-e5-base")
+    repo_id = os.environ.get("LES_EMBED_MODEL", "mlx-community/bge-m3-mlx-fp16")
     cfg_path = hf_hub_download(repo_id, "config.json")
     tok_path = hf_hub_download(repo_id, "tokenizer.json")
     weights_path = hf_hub_download(repo_id, "model.safetensors")
@@ -129,17 +140,21 @@ def load_model():
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
+    low_repo = repo_id.lower()
+    use_e5_prefix = "e5" in low_repo
+    pooling = "mean" if use_e5_prefix else "cls"
+
     pad_id = cfg.get("pad_token_id", 1 if cfg.get("model_type") in ("xlm-roberta", "roberta") else 0)
     tokenizer = Tokenizer.from_file(tok_path)
     tokenizer.enable_truncation(max_length=256)
     tokenizer.enable_padding(pad_id=pad_id, pad_token="<pad>")
 
-    model = Encoder(cfg)
+    model = Encoder(cfg, pooling=pooling)
     raw = mx.load(weights_path)
     mapped = map_hf_weights(raw)
     model.load_weights(list(mapped.items()), strict=False)
     mx.eval(model.parameters())
-    return model, tokenizer, cfg["hidden_size"], repo_id
+    return model, tokenizer, cfg["hidden_size"], repo_id, use_e5_prefix
 
 
 def encode_batch(model, tokenizer, texts, batch_size=32):
@@ -157,7 +172,7 @@ def encode_batch(model, tokenizer, texts, batch_size=32):
 
 
 def main():
-    model, tokenizer, dim, repo_id = load_model()
+    model, tokenizer, dim, repo_id, use_e5_prefix = load_model()
     print(json.dumps({"ready": True, "dim": dim, "model": repo_id}), flush=True)
 
     for line in sys.stdin:
@@ -168,13 +183,14 @@ def main():
             req = json.loads(line)
             mode = req.get("mode", "query")
             if mode == "query":
-                txt = "query: " + str(req.get("text", ""))
+                raw_q = str(req.get("text", ""))
+                txt = ("query: " + raw_q) if use_e5_prefix else raw_q
                 vec = encode_batch(model, tokenizer, [txt], batch_size=1)[0]
                 print(json.dumps({"dim": dim, "vector": vec}), flush=True)
             else:
                 raw_texts = req.get("texts", [])
-                prefixed = ["passage: " + str(t) for t in raw_texts]
-                vecs = encode_batch(model, tokenizer, prefixed, batch_size=32)
+                texts = [("passage: " + str(t)) if use_e5_prefix else str(t) for t in raw_texts]
+                vecs = encode_batch(model, tokenizer, texts, batch_size=32)
                 print(json.dumps({"dim": dim, "vectors": vecs}), flush=True)
         except Exception as e:
             print(json.dumps({"error": str(e)}), flush=True)

@@ -53,6 +53,30 @@
         url.searchParams.delete('panel');
         history.replaceState(history.state, '', url);
       }
+      const forestFile = url.searchParams.get('forest_file') || '';
+      const forestName = url.searchParams.get('forest_name') || forestFile;
+      const forestTopic = url.searchParams.get('forest_topic') || '';
+      const forestFolder = url.searchParams.get('forest_folder') || '';
+      const forestQuery = url.searchParams.get('forest_query') || '';
+      if (forestFile || forestTopic || forestFolder || forestQuery) {
+        const parts: string[] = [];
+        if (forestName) parts.push(`файл «${forestName}»`);
+        if (forestTopic) parts.push(`тема «${forestTopic}»`);
+        if (forestFolder) parts.push(`папка «${forestFolder}»`);
+        if (forestQuery) parts.push(`запрос «${forestQuery}»`);
+        workspace.notice = `Контекст из Леса знаний: ${parts.join(' · ')}`;
+        if (!workspace.draft.trim()) {
+          workspace.draft = forestName
+            ? `Расскажи главное по файлу «${forestName}»`
+            : forestTopic
+              ? `Собери ключевые факты по теме «${forestTopic}»`
+              : forestQuery || `Что находится в папке «${forestFolder}»?`;
+        }
+        for (const k of ['forest_file', 'forest_name', 'forest_topic', 'forest_folder', 'forest_query']) {
+          url.searchParams.delete(k);
+        }
+        history.replaceState(history.state, '', url);
+      }
     }).catch(() => {
       workspace.loading = false;
       workspace.error = 'Не удалось включить сохранение при закрытии окна. Перезапустите Лес; запуск чата остановлен, чтобы сохранить ваши данные.';

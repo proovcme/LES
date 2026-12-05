@@ -403,6 +403,7 @@ function renderInspector(detail) {
   }
 
   els.inspector.classList.remove('hidden');
+  updateChatBridgeLink();
   if (state.mode === 'thicket') requestAnimationFrame(() => thicket.resize());
   if (state.mode === 'fpv') requestAnimationFrame(() => fpv.resize());
 }
@@ -850,10 +851,6 @@ function setStage(idPrefix, pct, label, statusClass) {
 
 function renderIndexPanel(st) {
   if (!indexPanel) return;
-  const isRunning = st.phase !== 'ready' && st.phase !== 'error';
-  if (!userToggledIndexPanel) {
-    indexPanel.classList.toggle('hidden', !isRunning);
-  }
 
   const sizeStr = fmtBytes(st.total_size || 0);
   const vecStr = st.vec_bytes ? ` · нейро-индекс int8: ${fmtBytes(st.vec_bytes)}` : '';
@@ -1160,9 +1157,44 @@ function resolveLesBaseUrl(configuredUrl) {
 }
 
 function applyLesRoutes(baseUrl) {
+  window.__lesBaseUrl = baseUrl;
   document.querySelectorAll('[data-les-route]').forEach((a) => {
     const route = a.getAttribute('data-les-route') || '/app/';
     a.setAttribute('href', `${baseUrl}${route}`);
+  });
+  updateChatBridgeLink();
+}
+
+function updateChatBridgeLink() {
+  const btn = document.getElementById('insp-ask-chat');
+  if (!btn) return;
+  const base = window.__lesBaseUrl || resolveLesBaseUrl('');
+  const params = new URLSearchParams();
+  if (state.selectedFile) {
+    params.set('forest_file', state.selectedFile.rel_path || state.selectedFile.name || '');
+    params.set('forest_name', state.selectedFile.name || '');
+  }
+  if (state.activeTopic) {
+    params.set('forest_topic', state.activeTopic);
+  }
+  if (state.folderPrefix) {
+    params.set('forest_folder', state.folderPrefix);
+  }
+  if (state.query && state.query.trim()) {
+    params.set('forest_query', state.query.trim());
+  }
+  const qs = params.toString();
+  btn.setAttribute('href', qs ? `${base}/app/?${qs}` : `${base}/app/`);
+}
+
+// Collapsible filter bar toggle (calm LES Light style)
+const filtersToggle = document.getElementById('filters-toggle');
+const filterbarEl = document.getElementById('filterbar');
+if (filtersToggle && filterbarEl) {
+  filtersToggle.addEventListener('click', () => {
+    const isHidden = filterbarEl.classList.toggle('hidden');
+    filtersToggle.setAttribute('aria-expanded', String(!isHidden));
+    filtersToggle.classList.toggle('active', !isHidden);
   });
 }
 
