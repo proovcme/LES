@@ -103,6 +103,26 @@ fn reading_units(points: &[Value]) -> Vec<Value> {
         .filter(|p| p["payload"]["word_reading_schema"] == "les.document-reading.v1")
         .filter_map(&word_key)
         .collect();
+    let page_key = |payload: &Value, page: u64| {
+        json!([
+            payload["dataset_id"],
+            payload["file_name"],
+            payload["source_sha256"],
+            page
+        ])
+        .to_string()
+    };
+    let projected_pages: std::collections::HashSet<_> = points
+        .iter()
+        .map(|row| &row["payload"])
+        .filter(|p| {
+            p["pdf_page_view_schema"] == "les.pdf-page-view.v1"
+                && p["pdf_page_view"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .filter_map(|p| p["page"].as_u64().map(|page| page_key(p, page)))
+        .collect();
     let mut seen_word = std::collections::HashSet::new();
     let mut seen_pdf_text = std::collections::HashSet::new();
     points
@@ -116,15 +136,13 @@ fn reading_units(points: &[Value]) -> Vec<Value> {
             let payload = &p["payload"];
             if let Some(page) = payload["page"].as_u64() {
                 let text = payload["text"].as_str().unwrap_or("").trim();
-                let key = json!([
-                    payload["dataset_id"],
-                    payload["file_name"],
-                    payload["source_sha256"],
-                    page,
-                    text
-                ])
-                .to_string();
-                return seen_pdf_text.insert(key);
+                let key = page_key(payload, page);
+                // Only a materialized page guarantees that textless hits point to
+                // the same reading unit. Unprojected continuations retain their IDs.
+                if text.is_empty() && !projected_pages.contains(&key) {
+                    return true;
+                }
+                return seen_pdf_text.insert((key, text.to_owned()));
             }
             true
         })
@@ -811,6 +829,24 @@ mod selection_tests {
             vec![tail, first, later]
         );
     }
+    #[test]
+    fn distinct_facts_on_one_projected_page_survive_an_exact_duplicate() {
+        let mut a = point(7, "a", "sample.pdf", "rev");
+        a["payload"]["page"] = json!(1);
+        a["payload"]["pdf_page_view_schema"] = json!("les.pdf-page-view.v1");
+        a["payload"]["pdf_page_view"] = json!("Pressure and temperature");
+        a["payload"]["text"] = json!("Pressure 29 Pa");
+        let mut b = a.clone();
+        b["id"] = json!(8);
+        b["payload"]["text"] = json!("Temperature 17 C");
+        let mut duplicate = a.clone();
+        duplicate["id"] = json!(9);
+        assert_eq!(
+            reading_units(&[a.clone(), duplicate, b.clone()]),
+            vec![a, b]
+        );
+    }
+
     fn point(id: usize, dataset: &str, path: &str, revision: &str) -> Value {
         json!({"id":id,"payload":{"dataset_id":dataset,"file_name":path,"source_sha256":revision}})
     }
