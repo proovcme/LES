@@ -1,7 +1,7 @@
 //! Dense, exact BM25 and hierarchy share one checked document generation.
 use crate::{Result, Shard};
 use les_core::retrieval_fusion::retrieve as fuse;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(crate) fn query_filter(filters: &Value) -> Result<Value> {

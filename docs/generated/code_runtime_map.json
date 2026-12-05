@@ -1812,6 +1812,18 @@
       "status": "DORMANT_CANDIDATE"
     },
     {
+      "inbound": [],
+      "lines": 92,
+      "module": "installers.macos.package",
+      "outbound": [
+        "tools/build_light_frontend.py",
+        "tools/light_license_audit.py",
+        "tools/native_asset.py"
+      ],
+      "path": "installers/macos/package.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
       "inbound": [
         "proxy/config.py",
         "proxy/light_boundary.py",
@@ -7483,6 +7495,7 @@
     },
     {
       "inbound": [
+        "installers/macos/package.py",
         "tests/test_light_frontend_assets.py",
         "tools/build_light_package.py"
       ],
@@ -7910,6 +7923,7 @@
     },
     {
       "inbound": [
+        "installers/macos/package.py",
         "tests/test_light_skill_python_asset.py",
         "tools/build_light_package.py"
       ],
@@ -8006,6 +8020,7 @@
     },
     {
       "inbound": [
+        "installers/macos/package.py",
         "tests/test_light_native_parser_package.py",
         "tools/build_light_package.py",
         "tools/build_native_api.py",
@@ -8137,13 +8152,13 @@
   "routes": [],
   "schema": "les.code-runtime-map.v1",
   "summary": {
-    "dormant_candidates": 5,
+    "dormant_candidates": 6,
     "parse_warnings": 0,
     "product_reachable": 100,
     "registered_api_routes": 0,
     "test_or_tool_only": 372,
-    "tracked_python_files": 477,
-    "tracked_python_lines": 96528
+    "tracked_python_files": 478,
+    "tracked_python_lines": 96620
   },
   "warnings": []
 }

@@ -247,7 +247,6 @@ pub(super) fn execute(conn: &Connection, action: &str, args: &Args) -> Result<Va
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

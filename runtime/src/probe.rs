@@ -127,7 +127,10 @@ impl Probe {
         let checks = [
             ("API", self.instance(api, instance)),
             ("UI", self.ui(ui)),
-            ("Qdrant", qdrant.is_empty() || self.qdrant(qdrant, key, false)),
+            (
+                "Qdrant",
+                qdrant.is_empty() || self.qdrant(qdrant, key, false),
+            ),
         ];
         let mut details = serde_json::Map::new();
         let mut failed = false;

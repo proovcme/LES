@@ -56,7 +56,12 @@ pub fn available() -> Result<u64, &'static str> {
         let mut count = libc::HOST_VM_INFO64_COUNT;
         // The kernel fills this fixed-size structure and reports the number of words.
         let result = unsafe {
-            libc::host_statistics64(host, libc::HOST_VM_INFO64, stats.as_mut_ptr().cast(), &mut count)
+            libc::host_statistics64(
+                host,
+                libc::HOST_VM_INFO64,
+                stats.as_mut_ptr().cast(),
+                &mut count,
+            )
         };
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         // Older kernels return only the prefix they implement.

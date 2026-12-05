@@ -46,13 +46,16 @@ struct OcrOutput: Encodable {
 }
 
 let encoder = JSONEncoder()
-while let line = readLine() {
-    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty { continue }
-    let text = recognizeText(at: trimmed)
-    let out = OcrOutput(path: trimmed, text: text)
+func emit(_ path: String) {
+    let text = recognizeText(at: path)
+    let out = OcrOutput(path: path, text: text)
     if let data = try? encoder.encode(out), let json = String(data: data, encoding: .utf8) {
         print(json)
         fflush(stdout)
     }
+}
+if CommandLine.arguments.count == 2 {
+    emit(CommandLine.arguments[1])
+} else {
+    while let path = readLine(), !path.isEmpty { emit(path) }
 }

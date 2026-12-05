@@ -354,7 +354,9 @@ impl Stack {
             let _=journal.event("service_stopped",json!({"service":service.name,"child_pid":service.child.id(),
                 "exit_code":service.child.try_wait().ok().flatten().and_then(|status|status.code())}));
         }
-        if self.qdrant_lock.is_some() { let _ = fs::remove_file(&self.config_path); }
+        if self.qdrant_lock.is_some() {
+            let _ = fs::remove_file(&self.config_path);
+        }
         self.key.clear();
         self.qdrant_url.clear();
     }

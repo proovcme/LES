@@ -62,7 +62,7 @@ def stage_skill_notices(skill: Path):
     shutil.copy2(skill / 'LICENSE.txt', output / 'Python-LICENSE.txt')
 
 
-def stage_notices(root: Path, payload: Path):
+def stage_notices(root: Path, payload: Path, *, platform="x86_64-pc-windows-msvc"):
     output = payload / 'THIRD_PARTY_NOTICES'
     shutil.copytree(root / 'licenses', output / 'native', dirs_exist_ok=True)
     packages, seen = [], set()
@@ -78,7 +78,7 @@ def stage_notices(root: Path, payload: Path):
         manifests.append('parsers/Cargo.toml')
     for manifest in manifests:
         command = ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
-                   '--filter-platform', 'x86_64-pc-windows-msvc', '--manifest-path', str(root / manifest)]
+                   '--filter-platform', platform, '--manifest-path', str(root / manifest)]
         if manifest == 'api/Cargo.toml' and api_features:
             command.extend(['--features', ','.join(api_features)])
         result = subprocess.run(command, stdout=subprocess.PIPE, check=True, encoding='utf-8')

@@ -197,7 +197,9 @@ pub fn retrieve(
     method: &str,
     preserve_heads: bool,
 ) -> Result<Vec<Value>> {
-    if limit > 4096 { return Err("FUSION_LIMIT_INVALID"); }
+    if limit > 4096 {
+        return Err("FUSION_LIMIT_INVALID");
+    }
     let mut ranked = fused_order(channels, constant, method)?;
     if preserve_heads {
         for (i, p) in ranked.iter_mut().enumerate() {
@@ -216,8 +218,13 @@ pub fn retrieve(
     if ranked.len() > limit && (!preserve_heads || covered) {
         let doc = |p: &Value| {
             let payload = &p["payload"];
-            let name = payload["doc_id"].as_str().or_else(|| payload["file_name"].as_str())?;
-            Some((payload["dataset_id"].as_str().unwrap_or("").to_owned(), name.to_owned()))
+            let name = payload["doc_id"]
+                .as_str()
+                .or_else(|| payload["file_name"].as_str())?;
+            Some((
+                payload["dataset_id"].as_str().unwrap_or("").to_owned(),
+                name.to_owned(),
+            ))
         };
         let mut selected = vec![false; ranked.len()];
         let mut docs = HashSet::new();
@@ -226,32 +233,49 @@ pub fn retrieve(
             if preserve_heads && leader(p) {
                 selected[i] = true;
                 count += 1;
-                if let Some(key) = doc(p) { docs.insert(key); }
+                if let Some(key) = doc(p) {
+                    docs.insert(key);
+                }
             }
         }
         // Select membership before truncation, retaining the original relevance order.
         for (i, p) in ranked.iter().enumerate() {
-            if count == limit { break; }
+            if count == limit {
+                break;
+            }
             if !selected[i] && doc(p).is_some_and(|key| docs.insert(key)) {
                 selected[i] = true;
                 count += 1;
             }
         }
         if !preserve_heads {
-            let (mut first, rest): (Vec<_>, Vec<_>) = ranked.into_iter().zip(selected).partition(|(_, representative)| *representative);
+            let (mut first, rest): (Vec<_>, Vec<_>) = ranked
+                .into_iter()
+                .zip(selected)
+                .partition(|(_, representative)| *representative);
             first.extend(rest);
-            return Ok(first.into_iter().take(limit).map(|(point, _)| point).collect());
+            return Ok(first
+                .into_iter()
+                .take(limit)
+                .map(|(point, _)| point)
+                .collect());
         }
         let mut selected = selected.into_iter();
         ranked.retain(|_| {
-            if selected.next() == Some(true) { return true; }
-            if count >= limit { return false; }
+            if selected.next() == Some(true) {
+                return true;
+            }
+            if count >= limit {
+                return false;
+            }
             count += 1;
             true
         });
     }
     ranked.truncate(limit);
-    if !preserve_heads { return Ok(ranked); }
+    if !preserve_heads {
+        return Ok(ranked);
+    }
     for (i, p) in ranked.iter_mut().enumerate() {
         p["retrieval_fusion"]["selection_rank"] = json!(i + 1);
         p["retrieval_fusion"]["head_coverage"] = json!(if covered {
@@ -271,14 +295,28 @@ mod tests {
     }
     #[test]
     fn both_folder_search_and_chat_keep_independent_documents() {
-        let rows: Vec<_> = (0..20).map(|id| {
-            let mut row = p(id, (20 - id) as f64);
-            row["payload"]["file_name"] = json!(if id < 18 { "large" } else if id == 18 { "B" } else { "C" });
-            row
-        }).collect();
+        let rows: Vec<_> = (0..20)
+            .map(|id| {
+                let mut row = p(id, (20 - id) as f64);
+                row["payload"]["file_name"] = json!(if id < 18 {
+                    "large"
+                } else if id == 18 {
+                    "B"
+                } else {
+                    "C"
+                });
+                row
+            })
+            .collect();
         for heads in [true, false] {
             let selected = retrieve(std::slice::from_ref(&rows), 3, 10.0, "rrf", heads).unwrap();
-            assert_eq!(selected.iter().map(|p| p["id"].as_u64().unwrap()).collect::<Vec<_>>(), [0,18,19]);
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|p| p["id"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                [0, 18, 19]
+            );
         }
     }
     #[test]

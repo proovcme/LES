@@ -346,7 +346,8 @@ fn search(r: &Value) -> Result<Value> {
     let mut file_boost_expr = String::from("0.0");
     let mut file_boost_args: Vec<rusqlite::types::Value> = Vec::new();
     for qt in raw_query_terms.iter().take(6) {
-        file_boost_expr.push_str(" + (CASE WHEN instr(lower(d.file), ?) > 0 THEN 2.2 ELSE 0.0 END)");
+        file_boost_expr
+            .push_str(" + (CASE WHEN instr(lower(d.file), ?) > 0 THEN 2.2 ELSE 0.0 END)");
         file_boost_args.push(qt.clone().into());
     }
     let avg_len_val: rusqlite::types::Value = (if length == 0. { 1. } else { length / n }).into();

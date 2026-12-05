@@ -206,14 +206,25 @@ mod tests {
     #[test]
     fn short_documents_and_trailing_tails_are_not_silently_dropped() {
         // Short document below `minimum` must still produce 1 searchable chunk.
-        let short = execute(&json!({"text": "Итого: 4 850 000 руб.", "size": 200, "minimum": 80}), None).unwrap();
+        let short = execute(
+            &json!({"text": "Итого: 4 850 000 руб.", "size": 200, "minimum": 80}),
+            None,
+        )
+        .unwrap();
         let short_parts = short["parts"].as_array().unwrap();
         assert_eq!(short_parts.len(), 1);
-        assert!(short_parts[0]["text"].as_str().unwrap().contains("4 850 000"));
+        assert!(short_parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("4 850 000"));
 
         // Trailing tail shorter than `minimum` at the end of a long document must survive.
         let long_text = format!("{} Итого к оплате: 99000 руб.", "слово ".repeat(40));
-        let long = execute(&json!({"text": long_text, "size": 120, "minimum": 60}), None).unwrap();
+        let long = execute(
+            &json!({"text": long_text, "size": 120, "minimum": 60}),
+            None,
+        )
+        .unwrap();
         let combined: String = long["parts"]
             .as_array()
             .unwrap()

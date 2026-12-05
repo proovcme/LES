@@ -18,11 +18,11 @@
 
 | Метрика | Значение |
 | --- | --- |
-| Python-файлов под git | 477 |
-| Строк Python | 96528 |
+| Python-файлов под git | 478 |
+| Строк Python | 96620 |
 | PRODUCT_REACHABLE | 100 |
 | TEST_OR_TOOL_ONLY | 372 |
-| DORMANT_CANDIDATE | 5 |
+| DORMANT_CANDIDATE | 6 |
 | Зарегистрированных API-маршрутов | 0 |
 | Ошибок разбора | 0 |
 
@@ -87,6 +87,7 @@
 | forest/tests/native_browser_journey.py | 112 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 | forest/tools/les-embed.py | 200 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 | forest/tools/les-llm.py | 188 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
+| installers/macos/package.py | 92 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 
 ## Ограничения
 

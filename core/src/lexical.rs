@@ -142,16 +142,27 @@ pub fn prepare(request: &Value) -> Result<Value, &'static str> {
     for row in words {
         let normalized = if raw {
             Some(
-                crate::unicode::lexical(row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?)
-                    .replace(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'], "-"),
+                crate::unicode::lexical(row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?).replace(
+                    [
+                        '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+                    ],
+                    "-",
+                ),
             )
         } else {
             None
         };
         let normalized_input = if normalized_texts && normalized.is_none() {
             let s = row.as_str().ok_or("CORE_INVALID_DOCUMENTS")?;
-            if s.contains(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}']) {
-                Some(s.replace(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}'], "-"))
+            if s.contains([
+                '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+            ]) {
+                Some(s.replace(
+                    [
+                        '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2212}',
+                    ],
+                    "-",
+                ))
             } else {
                 None
             }
@@ -261,7 +272,8 @@ pub fn query(text: &str) -> Result<Value, &'static str> {
     for token in token_regex().find_iter(&normalized) {
         if let Some(word) = previous {
             let gap = &normalized[word.end()..token.start()];
-            if !gap.is_empty() && gap.chars().all(char::is_whitespace)
+            if !gap.is_empty()
+                && gap.chars().all(char::is_whitespace)
                 && word.as_str().chars().all(char::is_alphabetic)
                 && token.as_str().bytes().all(|c| c.is_ascii_digit())
             {

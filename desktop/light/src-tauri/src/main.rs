@@ -178,7 +178,9 @@ fn start_child(runtime: &Runtime) -> Result<(), String> {
     }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let child = command.spawn().map_err(|_| "Windows не смог запустить компоненты LES RAG. Проверьте защитное ПО или восстановите установку.")?;
+    let child = command.spawn().map_err(|_| {
+        "Не удалось запустить компоненты LES RAG. Проверьте защитное ПО или восстановите установку."
+    })?;
     lifecycle::event(
         &runtime.state,
         "desktop",
@@ -198,7 +200,11 @@ fn validate_editor(window: &tauri::WebviewWindow, runtime: &Runtime) -> Result<(
     validate_window(window, runtime, false)
 }
 
-fn validate_window(window: &tauri::WebviewWindow, runtime: &Runtime, folder_picker: bool) -> Result<(), String> {
+fn validate_window(
+    window: &tauri::WebviewWindow,
+    runtime: &Runtime,
+    folder_picker: bool,
+) -> Result<(), String> {
     let actual = window.url().map_err(|_| "Не удалось проверить окно")?;
     let status = read_status(runtime);
     let expected = status
@@ -206,8 +212,11 @@ fn validate_window(window: &tauri::WebviewWindow, runtime: &Runtime, folder_pick
         .and_then(Value::as_str)
         .and_then(close_guard::editor_url)
         .ok_or("Приложение не готово")?;
-    let folder = folder_picker && actual.path() == "/folders/" && actual.origin() == expected.origin()
-        && actual.username().is_empty() && actual.password().is_none();
+    let folder = folder_picker
+        && actual.path() == "/folders/"
+        && actual.origin() == expected.origin()
+        && actual.username().is_empty()
+        && actual.password().is_none();
     if window.label() != "main" || !(folder || close_guard::owned_editor(&actual, &expected)) {
         return Err("Подтверждение разрешено только текущему чату Леса".into());
     }
@@ -321,7 +330,13 @@ fn open_browser(runtime: tauri::State<Runtime>) -> Result<(), String> {
         return Err("Приложение ещё не готово. Дождитесь запуска.".into());
     }
     let url = owned_url(&status).ok_or("Адрес приложения недоступен")?;
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("/usr/bin/open");
+    #[cfg(target_os = "macos")]
+    command.arg(url.as_str());
+    #[cfg(not(target_os = "macos"))]
     let mut command = Command::new("rundll32.exe");
+    #[cfg(not(target_os = "macos"))]
     command.args(["url.dll,FileProtocolHandler", url.as_str()]);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -332,7 +347,11 @@ fn open_browser(runtime: tauri::State<Runtime>) -> Result<(), String> {
 }
 
 fn open_logs(runtime: &Runtime) {
-    let mut command = Command::new("explorer.exe");
+    let mut command = Command::new(if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "explorer.exe"
+    });
     command.arg(runtime.state.join("logs"));
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -404,6 +423,11 @@ fn main() {
         .parent()
         .unwrap()
         .to_path_buf();
+    #[cfg(target_os = "macos")]
+    let directory = directory
+        .parent()
+        .expect("app bundle Contents")
+        .join("Resources");
     // An explicit separate state makes candidate acceptance possible without
     // opening or copying the user's documents, models or ongoing conversation.
     let args: Vec<String> = std::env::args().collect();
@@ -415,11 +439,15 @@ fn main() {
         }
     };
     let state = match candidate_state.or_else(|| {
+        #[cfg(target_os = "macos")]
+        return std::env::var_os("HOME")
+            .map(|base| PathBuf::from(base).join("Library/Application Support/LES Light"));
+        #[cfg(not(target_os = "macos"))]
         std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("LES Light"))
     }) {
         Some(path) => path,
         None => {
-            eprintln!("Windows не сообщил папку локальных данных пользователя");
+            eprintln!("Не удалось найти папку данных пользователя");
             return;
         }
     };
@@ -517,7 +545,7 @@ fn main() {
             if !std::env::args().any(|arg| arg == "--smoke-hidden") { window.show()?; }
             // Querying WebView URL synchronously in setup can wait on the event
             // loop that has not started yet on Windows.
-            let initial_url = tauri::Url::parse("http://tauri.localhost/index.html")?;
+            let initial_url = tauri::Url::parse(if cfg!(target_os = "macos") { "tauri://localhost/index.html" } else { "http://tauri.localhost/index.html" })?;
             let stop_marker = runtime.launch_id.as_deref().and_then(|id| desktop_control::stop_marker(&runtime.state, id));
             thread::spawn(move || {
                 let mut displayed = String::new();
