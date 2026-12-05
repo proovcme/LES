@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { errorMessage } from './lib/api';
+  import { errorMessage, request } from './lib/api';
   import type { Source } from './lib/contracts';
   import { sourceOrigin as pickSourceOrigin, sourceReadStart, sourcePage } from './lib/contracts';
   import { Workspace } from './lib/workspace.svelte';
@@ -54,28 +54,32 @@
         history.replaceState(history.state, '', url);
       }
       const forestFile = url.searchParams.get('forest_file') || '';
+      const forestPath = url.searchParams.get('forest_path') || '';
+      const forestHash = url.searchParams.get('forest_hash') || '';
       const forestName = url.searchParams.get('forest_name') || forestFile;
       const forestTopic = url.searchParams.get('forest_topic') || '';
       const forestFolder = url.searchParams.get('forest_folder') || '';
       const forestQuery = url.searchParams.get('forest_query') || '';
-      if (forestFile || forestTopic || forestFolder || forestQuery) {
-        const parts: string[] = [];
-        if (forestName) parts.push(`файл «${forestName}»`);
-        if (forestTopic) parts.push(`тема «${forestTopic}»`);
-        if (forestFolder) parts.push(`папка «${forestFolder}»`);
-        if (forestQuery) parts.push(`запрос «${forestQuery}»`);
-        workspace.notice = `Контекст из Леса знаний: ${parts.join(' · ')}`;
-        if (!workspace.draft.trim()) {
-          workspace.draft = forestName
-            ? `Расскажи главное по файлу «${forestName}»`
-            : forestTopic
-              ? `Собери ключевые факты по теме «${forestTopic}»`
-              : forestQuery || `Что находится в папке «${forestFolder}»?`;
-        }
-        for (const k of ['forest_file', 'forest_name', 'forest_topic', 'forest_folder', 'forest_query']) {
+      if (forestFile || forestPath || forestHash || forestTopic || forestFolder || forestQuery) {
+        for (const k of ['forest_file', 'forest_path', 'forest_hash', 'forest_name', 'forest_topic', 'forest_folder', 'forest_query']) {
           url.searchParams.delete(k);
         }
         history.replaceState(history.state, '', url);
+        if (forestFile || forestPath || forestHash) {
+          void bindForestDocument({ relPath: forestFile, fullPath: forestPath, hash: forestHash, name: forestName });
+        } else {
+          const parts: string[] = [];
+          if (forestTopic) parts.push(`тема «${forestTopic}»`);
+          if (forestFolder) parts.push(`папка «${forestFolder}»`);
+          if (forestQuery) parts.push(`запрос «${forestQuery}»`);
+          workspace.notice = `Контекст из Леса знаний: ${parts.join(' · ')}`;
+          if (!workspace.text.trim()) {
+            workspace.text = forestTopic
+              ? `Собери ключевые факты по теме «${forestTopic}»`
+              : forestQuery || `Что находится в папке «${forestFolder}»?`;
+            workspace.changed();
+          }
+        }
       }
     }).catch(() => {
       workspace.loading = false;
@@ -103,6 +107,52 @@
     });
   }
   function openStatus() { return navigate(statusPath); }
+  type LibraryDoc = { id: string; dataset_id: string; file_name: string; source_path?: string; file_hash?: string };
+  async function bindForestDocument(target: { relPath: string; fullPath: string; hash: string; name: string }) {
+    const norm = (value: string) => value.replace(/\\/g, '/').replace(/^\/+/, '');
+    const wantRel = norm(target.relPath);
+    const wantFull = norm(target.fullPath);
+    const searchTerm = (target.name || target.relPath.split(/[\\/]/).pop() || '').trim();
+    const matches: LibraryDoc[] = [];
+    for (const ds of workspace.datasets) {
+      try {
+        const params = new URLSearchParams({ dataset_id: ds.id, q: searchTerm, offset: '0', limit: '50' });
+        const page = await request<{ documents: LibraryDoc[] }>(`/api/light/library?${params}`);
+        for (const doc of page.documents || []) {
+          const docName = norm(doc.file_name || '');
+          const docSrc = norm(doc.source_path || '');
+          const byHash = Boolean(target.hash && doc.file_hash && doc.file_hash.toLowerCase() === target.hash.toLowerCase());
+          const byFull = Boolean(wantFull && docSrc && docSrc === wantFull);
+          const byRel = Boolean(wantRel && (docName === wantRel || (docSrc && docSrc.endsWith('/' + wantRel))));
+          if (byHash || byFull || byRel) matches.push(doc);
+        }
+      } catch { /* Continue checking other datasets */ }
+    }
+    const exact = matches.find((d) => target.hash && d.file_hash?.toLowerCase() === target.hash.toLowerCase())
+      || matches.find((d) => wantFull && norm(d.source_path || '') === wantFull)
+      || (matches.length === 1 ? matches[0] : null);
+    const label = target.relPath || target.name;
+    if (exact) {
+      try {
+        await workspace.setScope({
+          scope_type: 'datasets',
+          dataset_ids: [exact.dataset_id],
+          project_ids: [],
+          selected_sources_only: false,
+          document_ids: [exact.id],
+        });
+        workspace.notice = `Закреплён документ из Леса знаний: ${exact.file_name}`;
+      } catch (error) {
+        workspace.notice = `Не удалось закрепить «${label}»: ${errorMessage(error)}`;
+      }
+    } else {
+      workspace.notice = `Файл «${label}» не найден среди подключённых наборов LES RAG. Подключите его папку в «Данных», чтобы закрепить в поиске.`;
+    }
+    if (!workspace.text.trim() && label) {
+      workspace.text = `Расскажи главное по файлу «${label}»`;
+      workspace.changed();
+    }
+  }
   function openSource(value: Source) { sourceTrigger = document.activeElement as HTMLElement; source = value; }
   function openOrigin(value: import('./lib/contracts').SourceOrigin) {
     if (source) source = pickSourceOrigin(source, value);

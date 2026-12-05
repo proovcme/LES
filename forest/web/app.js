@@ -1173,6 +1173,8 @@ function updateChatBridgeLink() {
   if (state.selectedFile) {
     params.set('forest_file', state.selectedFile.rel_path || state.selectedFile.name || '');
     params.set('forest_name', state.selectedFile.name || '');
+    if (state.selectedFile.path) params.set('forest_path', state.selectedFile.path);
+    if (state.selectedFile.hash) params.set('forest_hash', state.selectedFile.hash);
   }
   if (state.activeTopic) {
     params.set('forest_topic', state.activeTopic);

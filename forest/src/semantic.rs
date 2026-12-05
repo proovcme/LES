@@ -8,6 +8,9 @@ pub const VEC_DIM: usize = 192;
 pub struct NeuralIndex {
     entries: Vec<(i64, Vec<i8>)>,
     id_to_pos: HashMap<i64, usize>,
+    /// Additional mid/tail passage chunks for long documents so facts past the
+    /// first 900 chars are still semantically searchable: `(file_id, vec, excerpt)`.
+    chunk_entries: Vec<(i64, Vec<i8>, String)>,
 }
 
 impl NeuralIndex {
@@ -15,12 +18,14 @@ impl NeuralIndex {
         Self {
             entries: Vec::new(),
             id_to_pos: HashMap::new(),
+            chunk_entries: Vec::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.id_to_pos.clear();
+        self.chunk_entries.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -41,14 +46,18 @@ impl NeuralIndex {
         }
     }
 
+    pub fn add_chunk(&mut self, id: i64, vec: Vec<i8>, excerpt: String) {
+        self.chunk_entries.push((id, vec, excerpt));
+    }
+
     pub fn search(
         &self,
         query_vec: &[i8],
         allowed: Option<&HashSet<i64>>,
         top_k: usize,
         min_sim: f32,
-    ) -> Vec<(i64, f32)> {
-        let mut scored: Vec<(i64, f32)> = Vec::with_capacity(top_k * 2);
+    ) -> Vec<(i64, f32, Option<String>)> {
+        let mut best: HashMap<i64, (f32, Option<String>)> = HashMap::new();
         for &(id, ref v) in &self.entries {
             if let Some(set) = allowed {
                 if !set.contains(&id) {
@@ -57,9 +66,32 @@ impl NeuralIndex {
             }
             let sim = dot_i8(query_vec, v);
             if sim >= min_sim {
-                scored.push((id, sim));
+                best.insert(id, (sim, None));
             }
         }
+        for &(id, ref v, ref excerpt) in &self.chunk_entries {
+            if let Some(set) = allowed {
+                if !set.contains(&id) {
+                    continue;
+                }
+            }
+            let sim = dot_i8(query_vec, v);
+            if sim >= min_sim {
+                match best.get_mut(&id) {
+                    Some(entry) if sim > entry.0 => {
+                        *entry = (sim, Some(excerpt.clone()));
+                    }
+                    None => {
+                        best.insert(id, (sim, Some(excerpt.clone())));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut scored: Vec<(i64, f32, Option<String>)> = best
+            .into_iter()
+            .map(|(id, (sim, ex))| (id, sim, ex))
+            .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(top_k);
         scored

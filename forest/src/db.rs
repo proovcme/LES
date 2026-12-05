@@ -335,6 +335,24 @@ pub fn load_all_for_semantic_topics(conn: &Connection) -> Result<Vec<(i64, Strin
     Ok(out)
 }
 
+pub fn load_long_doc_chunks(conn: &Connection) -> Result<Vec<(i64, String, String)>> {
+    // Load mid/tail text for documents longer than 1,100 chars so semantic
+    // search can hit passages anywhere in a long document, not only its start.
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.name, fts.content
+         FROM files f
+         JOIN files_fts fts ON fts.rowid = f.id
+         WHERE length(fts.content) > 1100
+         ORDER BY f.id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
 pub fn load_forest_trees(conn: &Connection) -> Result<Vec<ForestCompactTree>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, grove, species, ext, size, mtime, dup_count, version_count, x, z, sx, sz, height, freshness, text_status
@@ -655,22 +673,39 @@ pub fn search_files(
         }
     }
 
-    // 3. Semantic Vector Search: prefer real 384-dim int8 neural embeddings when ready, else 192-dim fallback
-    let vec_results = if neural.len() > 0 {
+    // 3. Semantic Vector Search: prefer real int8 neural embeddings when ready, else 192-dim fallback.
+    // Threshold is calibrated by vector dimension/family:
+    // - 1024-dim (BGE-M3): cosine ~0.30 unrelated, ~0.55..0.75 related -> 0.46
+    // - 768-dim (e5-base): cosine ~0.72..0.85 -> 0.72
+    // - 384-dim (e5-small): anisotropic cosine -> 0.78
+    let vec_results: Vec<(i64, f32, Option<String>)> = if neural.len() > 0 {
         if let Some(q_i8) = embedder.embed_query(trimmed) {
-            neural.search(&q_i8, allowed_set.as_ref(), limit, 0.805)
+            let min_sim = match q_i8.len() {
+                d if d >= 1024 => 0.46,
+                d if d >= 768 => 0.72,
+                _ => 0.78,
+            };
+            neural.search(&q_i8, allowed_set.as_ref(), limit, min_sim)
         } else {
             let q_vec = embed_query(trimmed);
-            vectors.search(&q_vec, allowed_set.as_ref(), limit, 0.24)
+            vectors
+                .search(&q_vec, allowed_set.as_ref(), limit, 0.24)
+                .into_iter()
+                .map(|(id, sim)| (id, sim, None))
+                .collect()
         }
     } else {
         let q_vec = embed_query(trimmed);
-        vectors.search(&q_vec, allowed_set.as_ref(), limit, 0.24)
+        vectors
+            .search(&q_vec, allowed_set.as_ref(), limit, 0.24)
+            .into_iter()
+            .map(|(id, sim)| (id, sim, None))
+            .collect()
     };
-    let mut vec_ranks: HashMap<i64, (usize, f32)> = HashMap::new();
+    let mut vec_ranks: HashMap<i64, (usize, f32, Option<String>)> = HashMap::new();
     let mut missing_ids: Vec<i64> = Vec::new();
-    for (rank, (id, sim)) in vec_results.into_iter().enumerate() {
-        vec_ranks.insert(id, (rank + 1, sim));
+    for (rank, (id, sim, excerpt)) in vec_results.into_iter().enumerate() {
+        vec_ranks.insert(id, (rank + 1, sim, excerpt));
         if !bm25_hits.contains_key(&id) {
             missing_ids.push(id);
         }
@@ -682,8 +717,8 @@ pub fn search_files(
     let mut fused: Vec<SearchHit> = Vec::with_capacity(bm25_hits.len() + semantic_only_records.len());
     for (id, (bm_rank, mut hit)) in bm25_hits {
         let mut rrf = 1.35 / (50.0 + bm_rank as f64);
-        if let Some(&(v_rank, _sim)) = vec_ranks.get(&id) {
-            rrf += 1.0 / (50.0 + v_rank as f64);
+        if let Some((v_rank, _sim, _ex)) = vec_ranks.get(&id) {
+            rrf += 1.0 / (50.0 + *v_rank as f64);
             hit.match_kind = "hybrid".to_string();
         } else {
             hit.match_kind = "exact".to_string();
@@ -693,9 +728,14 @@ pub fn search_files(
     }
 
     for (id, mut hit) in semantic_only_records {
-        if let Some(&(v_rank, sim)) = vec_ranks.get(&id) {
-            hit.score = (0.85 / (50.0 + v_rank as f64)) * (sim as f64 + 0.35);
+        if let Some((v_rank, sim, excerpt)) = vec_ranks.get(&id) {
+            hit.score = (0.85 / (50.0 + *v_rank as f64)) * (*sim as f64 + 0.35);
             hit.match_kind = "semantic".to_string();
+            if let Some(ex) = excerpt {
+                if !ex.is_empty() {
+                    hit.snippet = ex.clone();
+                }
+            }
             fused.push(hit);
         }
     }

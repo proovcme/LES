@@ -718,7 +718,59 @@ pub fn run_full_index(
         if is_stale() {
             return;
         }
-        // Recompute semantic clearings using the real neural vectors (e.g. 768-dim E5)!
+        // Index additional mid/tail passage chunks for long documents (> 1,100 chars)
+        // so semantic search finds facts in the middle/end of multi-page files.
+        let long_docs = {
+            let conn = db_conn.lock().unwrap();
+            db::load_long_doc_chunks(&conn).unwrap_or_default()
+        };
+        if !long_docs.is_empty() {
+            let mut extra_chunks: Vec<(i64, String, String)> = Vec::new();
+            for (id, name, content) in long_docs {
+                let chars: Vec<char> = content.chars().collect();
+                let total_len = chars.len();
+                if total_len <= 1100 {
+                    continue;
+                }
+                let start_from = 800usize;
+                let span = total_len - start_from;
+                let max_extra = ((span / 900).max(1)).min(6);
+                let step = (span / max_extra).max(900);
+                for k in 0..max_extra {
+                    let s = (start_from + k * step).min(total_len.saturating_sub(200));
+                    let e = (s + 900).min(total_len);
+                    let raw: String = chars[s..e].iter().collect();
+                    let cleaned = clean_snippet(&raw);
+                    if cleaned.chars().count() >= 40 {
+                        let passage = format!("{name} — {cleaned}");
+                        let excerpt: String = cleaned.chars().take(220).collect();
+                        extra_chunks.push((id, passage, excerpt));
+                    }
+                }
+            }
+            let mut chunk_done = 0usize;
+            for batch in extra_chunks.chunks(256) {
+                if is_stale() {
+                    return;
+                }
+                let texts: Vec<String> = batch.iter().map(|(_, p, _)| p.clone()).collect();
+                if let Some(vecs) = embedder.embed_passages(&texts) {
+                    let mut nidx = neural.write().unwrap();
+                    for ((id, _, excerpt), vec) in batch.iter().zip(vecs) {
+                        nidx.add_chunk(*id, vec, excerpt.clone());
+                        chunk_done += 1;
+                    }
+                }
+            }
+            if chunk_done > 0 {
+                eprintln!("[ЛЕС] Фаза 3b (чанки длинных документов): {} фрагментов", chunk_done);
+            }
+        }
+
+        if is_stale() {
+            return;
+        }
+        // Recompute semantic clearings using the real neural vectors (e.g. 1024-dim BGE-M3)!
         let snap = neural.read().unwrap().snapshot_f32();
         if !snap.is_empty() {
             let docs_dyn: Vec<(i64, String, u64, Vec<f32>)> = all_docs
