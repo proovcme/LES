@@ -112,25 +112,29 @@
     const norm = (value: string) => value.replace(/\\/g, '/').replace(/^\/+/, '');
     const wantRel = norm(target.relPath);
     const wantFull = norm(target.fullPath);
+    const wantHash = (target.hash || '').trim().toLowerCase();
     const searchTerm = (target.name || target.relPath.split(/[\\/]/).pop() || '').trim();
-    const matches: LibraryDoc[] = [];
+    const byHashMatches: LibraryDoc[] = [];
+    const byFullMatches: LibraryDoc[] = [];
     for (const ds of workspace.datasets) {
       try {
         const params = new URLSearchParams({ dataset_id: ds.id, q: searchTerm, offset: '0', limit: '50' });
         const page = await request<{ documents: LibraryDoc[] }>(`/api/light/library?${params}`);
         for (const doc of page.documents || []) {
-          const docName = norm(doc.file_name || '');
           const docSrc = norm(doc.source_path || '');
-          const byHash = Boolean(target.hash && doc.file_hash && doc.file_hash.toLowerCase() === target.hash.toLowerCase());
-          const byFull = Boolean(wantFull && docSrc && docSrc === wantFull);
-          const byRel = Boolean(wantRel && (docName === wantRel || (docSrc && docSrc.endsWith('/' + wantRel))));
-          if (byHash || byFull || byRel) matches.push(doc);
+          const docHash = (doc.file_hash || '').trim().toLowerCase();
+          if (wantFull && docSrc && docSrc === wantFull) {
+            if (!wantHash || !docHash || docHash === wantHash) byFullMatches.push(doc);
+          } else if (wantHash && docHash && docHash === wantHash) {
+            if (!wantFull || !docSrc || docSrc === wantFull) byHashMatches.push(doc);
+          }
         }
       } catch { /* Continue checking other datasets */ }
     }
-    const exact = matches.find((d) => target.hash && d.file_hash?.toLowerCase() === target.hash.toLowerCase())
-      || matches.find((d) => wantFull && norm(d.source_path || '') === wantFull)
-      || (matches.length === 1 ? matches[0] : null);
+    // Never bind a same-named file from another folder without exact path or hash verification.
+    const exact = byFullMatches.length === 1
+      ? byFullMatches[0]
+      : (byFullMatches.length === 0 && byHashMatches.length === 1 ? byHashMatches[0] : null);
     const label = target.relPath || target.name;
     if (exact) {
       try {

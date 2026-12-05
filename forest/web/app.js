@@ -181,17 +181,27 @@ function semanticTopicForHit(h) {
   return best;
 }
 
-function formatSummary(h) {
-  if (h.snippet && h.snippet.trim()) {
-    return sanitizeSnippet(h.snippet);
+function highlightQueryTerms(escapedHtml, query) {
+  const q = (query || '').trim();
+  if (!q || escapedHtml.includes('<mark>')) return escapedHtml;
+  const terms = q
+    .split(/[\s,.;:!?()\[\]«»"]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+    .slice(0, 6);
+  if (!terms.length) return escapedHtml;
+  const pattern = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  try {
+    return escapedHtml.replace(new RegExp(`(${pattern})`, 'gi'), '<mark>$1</mark>');
+  } catch {
+    return escapedHtml;
   }
-  const ext = (h.ext || '').toUpperCase();
-  if (h.text_status === 'ocr_pending') return '<span class="muted">Ожидает распознавания OCR…</span>';
-  if (h.text_status === 'pending') return '<span class="muted">Ожидает чтения текста…</span>';
-  if (h.species === 'image') return `<span class="muted">Изображение ${ext} (${fmtBytes(h.size)})</span>`;
-  if (h.species === 'cad') return `<span class="muted">Чертёж/модель ${ext} (${fmtBytes(h.size)})</span>`;
-  if (h.species === 'archive') return `<span class="muted">Архив ${ext} (${fmtBytes(h.size)})</span>`;
-  return `<span class="muted">${ext || 'Файл'} · ${fmtBytes(h.size)}</span>`;
+}
+
+function formatSummary(h) {
+  if (!h.snippet || !h.snippet.trim()) return '';
+  const clean = sanitizeSnippet(h.snippet);
+  return state.query.trim() ? highlightQueryTerms(clean, state.query) : clean;
 }
 
 function dirFromRelPath(relPath, fallbackGrove) {
@@ -206,24 +216,30 @@ function renderHitRow(h) {
   const ver = h.version_count > 1
     ? `<span class="ver-chip ${h.is_latest_version ? '' : 'old'}">v${h.version_count}${h.is_latest_version ? ' · свежая' : ''}</span>`
     : '';
-  const ocr = h.text_status === 'ocr' ? `<span class="match-chip ocr">OCR</span>` : '';
-  const mchip = h.match_kind === 'hybrid'
-    ? `<span class="match-chip hybrid">BM25 + Смысл</span>`
-    : h.match_kind === 'semantic'
+  const mchip = state.query.trim() && h.match_kind === 'semantic'
     ? `<span class="match-chip semantic">Смысл</span>`
     : '';
   const sel = h.id === state.selectedId ? ' selected' : '';
   const folderPath = dirFromRelPath(h.rel_path, h.grove);
+  const showFolder = folderPath && folderPath !== 'Корень папки';
+  const summaryHtml = formatSummary(h);
+  const nameHtml = state.query.trim()
+    ? highlightQueryTerms(escapeHtml(h.name), state.query)
+    : escapeHtml(h.name);
   return `<tr data-id="${h.id}" class="${sel}">
-    <td>
-      <div class="file-cell-name">
-        <span class="swatch" style="width:9px;height:9px;border-radius:50%;background:${st.color};flex-shrink:0"></span>
-        <span class="fname" title="${escapeHtml(h.rel_path)}">${escapeHtml(h.name)}</span>
-        ${mchip}${ocr}${ver}${dup}
+    <td class="doc-cell">
+      <div class="doc-title-row">
+        <span class="swatch" style="width:8px;height:8px;border-radius:50%;background:${st.color};flex-shrink:0;margin-top:6px"></span>
+        <div class="doc-body">
+          <div class="doc-name-line">
+            <span class="fname" title="${escapeHtml(h.rel_path)}">${nameHtml}</span>
+            ${mchip}${ver}${dup}
+          </div>
+          ${summaryHtml ? `<div class="doc-excerpt">${summaryHtml}</div>` : ''}
+          ${showFolder ? `<div class="doc-path">${escapeHtml(folderPath)}</div>` : ''}
+        </div>
       </div>
     </td>
-    <td><div class="file-snippet" style="margin-top:0">${formatSummary(h)}</div></td>
-    <td><span class="grove-tag" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</span></td>
     <td class="num-cell">${fmtBytes(h.size)}</td>
     <td class="num-cell">${fmtDate(h.mtime)}</td>
   </tr>`;
@@ -293,7 +309,7 @@ function renderTable(hits) {
   const html = [];
   for (const [gLabel, items] of groups.entries()) {
     const totalSz = items.reduce((acc, x) => acc + (x.size || 0), 0);
-    html.push(`<tr class="group-row"><td colspan="5">${escapeHtml(gLabel)}<span class="group-row-meta">${items.length} файлов · ${fmtBytes(totalSz)}</span></td></tr>`);
+    html.push(`<tr class="group-row"><td colspan="3">${escapeHtml(gLabel)}<span class="group-row-meta">${items.length} файлов · ${fmtBytes(totalSz)}</span></td></tr>`);
     for (const h of items) {
       html.push(renderHitRow(h));
     }
@@ -484,6 +500,12 @@ async function pollStatus() {
     } else {
       const vecPart = st.vec_bytes ? ` · int8 ${fmtBytes(st.vec_bytes)}` : '';
       els.statusText.textContent = `Готов · ${st.total_files.toLocaleString('ru-RU')}${vecPart}`;
+    }
+    const navHint = document.getElementById('nav-status-hint');
+    if (navHint) {
+      navHint.textContent = st.phase === 'ready'
+        ? `${st.total_files.toLocaleString('ru-RU')} файлов`
+        : els.statusText.textContent;
     }
 
     renderIndexPanel(st);

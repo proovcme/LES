@@ -727,25 +727,8 @@ pub fn run_full_index(
         if !long_docs.is_empty() {
             let mut extra_chunks: Vec<(i64, String, String)> = Vec::new();
             for (id, name, content) in long_docs {
-                let chars: Vec<char> = content.chars().collect();
-                let total_len = chars.len();
-                if total_len <= 1100 {
-                    continue;
-                }
-                let start_from = 800usize;
-                let span = total_len - start_from;
-                let max_extra = ((span / 900).max(1)).min(6);
-                let step = (span / max_extra).max(900);
-                for k in 0..max_extra {
-                    let s = (start_from + k * step).min(total_len.saturating_sub(200));
-                    let e = (s + 900).min(total_len);
-                    let raw: String = chars[s..e].iter().collect();
-                    let cleaned = clean_snippet(&raw);
-                    if cleaned.chars().count() >= 40 {
-                        let passage = format!("{name} — {cleaned}");
-                        let excerpt: String = cleaned.chars().take(220).collect();
-                        extra_chunks.push((id, passage, excerpt));
-                    }
+                for (passage, excerpt) in build_long_doc_chunks(&name, &content) {
+                    extra_chunks.push((id, passage, excerpt));
                 }
             }
             let mut chunk_done = 0usize;
@@ -1396,4 +1379,80 @@ fn extract_pdf_text(path: &Path) -> Result<String, ()> {
         }
     }
     Ok(out)
+}
+
+
+/// Build `(full_passage_for_embedder, short_excerpt_for_ui)` chunks for long documents
+/// (`> 1,100` chars). Keeps the full ~900-char window for the embedding model (without
+/// passing through preview truncation) and explicitly anchors the final window to the
+/// end of the document so trailing facts are never missed.
+pub(crate) fn build_long_doc_chunks(name: &str, content: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = content.chars().collect();
+    let total_len = chars.len();
+    if total_len <= 1100 {
+        return Vec::new();
+    }
+    let window = 900usize;
+    let first_start = 800usize;
+    let last_start = total_len.saturating_sub(window).max(first_start);
+
+    let mut starts: Vec<usize> = Vec::new();
+    if last_start <= first_start {
+        starts.push(first_start);
+    } else {
+        let span = last_start - first_start;
+        let max_extra = ((span / window) + 2).clamp(2, 6);
+        for k in 0..max_extra {
+            let s = if k == max_extra - 1 {
+                last_start
+            } else {
+                first_start + (span * k) / (max_extra - 1)
+            };
+            if starts.last().copied() != Some(s) {
+                starts.push(s);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(starts.len());
+    for s in starts {
+        let e = (s + window).min(total_len);
+        let raw: String = chars[s..e].iter().collect();
+        let normalized: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.chars().count() >= 40 {
+            let passage = format!("{name} — {normalized}");
+            let excerpt = clean_snippet(&normalized);
+            out.push((passage, excerpt));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_doc_chunks_preserve_full_900_chars_and_tail_markers() {
+        let mut buf: Vec<char> = "a ".repeat(5000).chars().collect(); // 10,000 chars
+        let m1: Vec<char> = "MARKER_1200".chars().collect();
+        for (i, ch) in m1.iter().enumerate() {
+            buf[1200 + i] = *ch;
+        }
+        let m2: Vec<char> = "MARKER_9980".chars().collect();
+        let tail_pos = buf.len() - m2.len() - 5;
+        for (i, ch) in m2.iter().enumerate() {
+            buf[tail_pos + i] = *ch;
+        }
+        let content: String = buf.into_iter().collect();
+        let chunks = build_long_doc_chunks("Отчёт.pdf", &content);
+        assert!(chunks.len() >= 2 && chunks.len() <= 6);
+        // Model passage must NOT be truncated to 200 chars by clean_snippet!
+        assert!(chunks.iter().all(|(passage, _)| passage.chars().count() > 700));
+        // Both early-mid marker (1200) and end-of-document marker (9980) must survive.
+        assert!(chunks.iter().any(|(passage, _)| passage.contains("MARKER_1200")));
+        assert!(chunks.iter().any(|(passage, _)| passage.contains("MARKER_9980")));
+        // UI excerpt remains compact.
+        assert!(chunks.iter().all(|(_, excerpt)| excerpt.chars().count() <= 220));
+    }
 }

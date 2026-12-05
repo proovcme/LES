@@ -141,7 +141,8 @@ fn documents(conn: &Connection, args: &Args) -> Result<Value> {
     let items = rows(
         conn,
         "SELECT id, dataset_id, file_name, COALESCE(status,'') AS status, file_size,
-        COALESCE(chunk_count,0) AS chunk_count FROM documents WHERE dataset_id=?1
+        COALESCE(chunk_count,0) AS chunk_count, COALESCE(file_hash,'') AS file_hash,
+        COALESCE(source_path,'') AS source_path FROM documents WHERE dataset_id=?1
         AND les_visible_document(file_name) AND (?2='' OR les_name_matches(file_name,?2))
         AND (?5='[]' OR file_name IN (SELECT value FROM json_each(?5)))
         ORDER BY lower(file_name),id LIMIT ?3 OFFSET ?4",
@@ -243,5 +244,46 @@ pub(super) fn execute(conn: &Connection, action: &str, args: &Args) -> Result<Va
         "library_documents" => documents(conn, args),
         "library_forest" => forest(conn),
         _ => Err(Failure::invalid("Unknown library action")),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_documents_exposes_file_hash_and_source_path_for_same_named_files() {
+        let conn = Connection::open_in_memory().unwrap();
+        register_visibility(&conn).unwrap();
+        conn.create_scalar_function(
+            "les_name_matches",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let name: String = ctx.get(0)?;
+                let q: String = ctx.get(1)?;
+                Ok(name.to_lowercase().contains(&q.to_lowercase()))
+            },
+        )
+        .unwrap();
+        initialize_empty(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO datasets(id,name,status,dataset_scope,module_id) VALUES('ds_a','Папка А','READY','user','')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO documents(id,dataset_id,file_name,status,file_hash,source_path,chunk_count)
+             VALUES('doc_a','ds_a','Отчёт.pdf','INDEXED','hash_aaa','/data/folder_a/Отчёт.pdf',5)",
+            [],
+        )
+        .unwrap();
+        let args = json!({"dataset_id": "ds_a", "q": "Отчёт.pdf", "limit": 25, "offset": 0});
+        let res = documents(&conn, args.as_object().unwrap()).unwrap();
+        let docs = res["documents"].as_array().unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0]["file_hash"], "hash_aaa");
+        assert_eq!(docs[0]["source_path"], "/data/folder_a/Отчёт.pdf");
     }
 }
