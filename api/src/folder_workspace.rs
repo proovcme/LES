@@ -14,7 +14,7 @@ use tower::ServiceExt;
 
 fn read_document_text(path: &Path) -> Result<String, ()> {
     let program = std::env::current_exe().map_err(|_| ())?;
-    let reply = les_core::run_native_documents(&json!({
+    let request = json!({
         "schema": "les.worker-host.v1",
         "program": program,
         "directory": program.parent(),
@@ -22,8 +22,24 @@ fn read_document_text(path: &Path) -> Result<String, ()> {
         "context": "les.format-dispatch.v1",
         "timeout_ms": 120_000,
         "input": {"schema": "les.document-convert.v1", "path": path, "folder_text_only": true}
-    }))
-    .map_err(|_| ())?;
+    });
+    let reply = les_core::run_native_documents(&request);
+    let code = match &reply {
+        Ok(reply) => reply["result"]["code"].as_str().or_else(|| reply["code"].as_str()),
+        Err(code) => Some(*code),
+    };
+    let reply = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"))
+        && matches!(
+            code,
+            Some("WORKER_TIMEOUT" | "WORKER_EXITED" | "ENGINEERING_READER_FAILED")
+        )
+    {
+        eprintln!("{}", json!({"event":"folder_dwg_reader_retry","code":code}));
+        les_core::run_native_documents(&request)
+    } else {
+        reply
+    };
+    let reply = reply.map_err(|_| ())?;
     reply["result"]["value"]["text"].as_str().map(str::to_owned).ok_or(())
 }
 
