@@ -137,7 +137,7 @@ fn node_name() -> &'static str {
     }
 }
 
-fn rvt_name() -> &'static str {
+pub(crate) fn rvt_name() -> &'static str {
     if cfg!(windows) {
         "ifccs-rvt-metadata.exe"
     } else {
@@ -375,11 +375,24 @@ fn rvt(
     let mut offset = 0u64;
     let mut omissions = 0u64;
     let mut incomplete = false;
+    let mut reader_stop = None;
+    let page_deadline = deadline - Duration::from_secs(8);
     loop {
+        let page_size = (MAX_OBJECTS as u64 - offset).min(2000);
         let page = json!({"mode":"records","projection":"compact","classes":classes.keys().collect::<Vec<_>>(),
-            "offset":offset,"max_records":2000,"page_bytes":16*1024*1024});
+            "offset":offset,"max_records":page_size,"page_bytes":16*1024*1024});
         fs::write(&request, page.to_string()).map_err(|_| FAILED)?;
-        rvt_command(readers, original, &request, &output, deadline)?;
+        if let Err(code) = rvt_command(readers, original, &request, &output, page_deadline) {
+            reader_stop = match code {
+                "WORKER_TIMEOUT" => Some("time_limit"),
+                LIMIT => Some("reader_limit"),
+                _ => None,
+            };
+            if objects.is_empty() || reader_stop.is_none() {
+                return Err(code);
+            }
+            break;
+        }
         let summary = read_json(&output.with_extension("summary.json"))?;
         let size = fs::metadata(&output).map_err(|_| FAILED)?.len();
         if size > MAX_OUTPUT {
@@ -408,7 +421,10 @@ fn rvt(
                 omissions += 1;
             }
         }
-        if summary["record_count"] != returned || summary["pagination"]["returned"] != returned {
+        if summary["record_count"] != returned
+            || summary["pagination"]["returned"] != returned
+            || returned > page_size
+        {
             return Err(FAILED);
         }
         incomplete |= summary["status"] != "extracted_requires_review";
@@ -419,25 +435,27 @@ fn rvt(
         if returned == 0 || summary["pagination"]["next_offset"] != next {
             return Err(FAILED);
         }
-        if next > MAX_OBJECTS as u64 {
-            return Err(LIMIT);
+        if next == MAX_OBJECTS as u64 {
+            reader_stop = Some("record_limit");
+            break;
         }
         offset = next;
     }
-    incomplete |= rvt_details(
-        readers,
-        original,
-        &request,
-        &output,
-        &inventory["schema_sha256"],
-        &mut objects,
-        deadline,
-    )
-    .unwrap_or(true);
+    incomplete |= reader_stop.is_some()
+        || rvt_details(
+            readers,
+            original,
+            &request,
+            &output,
+            &inventory["schema_sha256"],
+            &mut objects,
+            deadline,
+        )
+        .unwrap_or(true);
     rvt_context(&mut objects);
     Ok((
         objects,
-        json!({"skipped_records":omissions,"reader_reported_gaps":incomplete}),
+        json!({"skipped_records":omissions,"reader_reported_gaps":incomplete,"reader_stop":reader_stop}),
     ))
 }
 

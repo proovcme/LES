@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, UNIX_EPOCH};
 
-use calamine::{open_workbook_auto, Reader};
+use calamine::{open_workbook, open_workbook_auto, Reader, Sheets};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 use rayon::prelude::*;
@@ -168,6 +168,7 @@ pub fn run_full_index(
     progress: Arc<RwLock<IndexProgress>>,
     generation: Arc<AtomicU64>,
     my_gen: u64,
+    readers: crate::DocumentReaders,
 ) {
     let is_stale = || generation.load(Ordering::SeqCst) != my_gen;
 
@@ -274,7 +275,14 @@ pub fn run_full_index(
             (2.4 + ((size as f64).log2() - 9.0).max(0.0) * 0.58).clamp(2.4, 14.5)
         };
 
-        let text_status = if is_text_extractable(&ext) && size > 0 && size <= 30 * 1024 * 1024 {
+        let extract_limit = match ext.as_str() {
+            "pdf" if readers.pdf.is_some() => 512 * 1024 * 1024,
+            "doc" if readers.legacy_word.is_some() => 100 * 1024 * 1024,
+            ext if readers.engineering(ext).is_some() => 1024 * 1024 * 1024,
+            _ => 30 * 1024 * 1024,
+        };
+        let extractable = is_text_extractable(&ext) || ext == "doc" && readers.legacy_word.is_some();
+        let text_status = if extractable && size > 0 && size <= extract_limit {
             "pending".to_string()
         } else if has_ocr && is_ocr_image(&ext) && size >= 8 * 1024 && size <= 25 * 1024 * 1024 {
             "ocr_pending".to_string()
@@ -538,40 +546,42 @@ pub fn run_full_index(
         db::load_pending_by_status(&conn, "pending").unwrap_or_default()
     };
 
+    let mut last_dwg_duplicate = None;
+    let mut reused_dwg_copies = 0;
     let mut done = 0usize;
-    for chunk in pending.chunks(64) {
+    for chunk in pending.chunks(32) {
         if is_stale() {
             return;
         }
-        let results: Vec<(TextBatchItem, Option<[f32; VEC_DIM]>)> = chunk
-            .par_iter()
-            .map(|pf| {
-                let item = extract_file_text(pf.id, Path::new(&pf.path), &pf.ext);
-                let vec = if !item.content.is_empty() {
-                    Some(embed_document(
-                        &pf.name,
-                        &pf.rel_path,
-                        &pf.grove,
-                        &pf.species,
-                        &item.content,
-                    ))
-                } else {
-                    None
-                };
-                (item, vec)
-            })
-            .collect();
-
-        let items: Vec<TextBatchItem> = results.iter().map(|(it, _)| TextBatchItem {
-            id: it.id,
-            status: it.status,
-            content: it.content.clone(),
-            preview: it.preview.clone(),
+        let with_vector = |pf: &PendingFile, item: TextBatchItem| {
+            let vec = (!item.content.is_empty()).then(|| {
+                embed_document(&pf.name, &pf.rel_path, &pf.grove, &pf.species, &item.content)
+            });
+            (item, vec)
+        };
+        // The native format worker owns one session. Parallel submissions to it
+        // spend their per-file timeout waiting behind unrelated drawings.
+        let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
+            .partition(|file| readers.format_worker(&file.ext).is_some());
+        let mut results: Vec<_> = parallel.into_par_iter().map(|pf| {
+            with_vector(pf, extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers))
         }).collect();
+        results.extend(serial.into_iter().take_while(|_| !is_stale()).map(|pf| {
+            let (item, reused) = extract_native_file(pf, readers, &mut last_dwg_duplicate);
+            reused_dwg_copies += usize::from(reused);
+            with_vector(pf, item)
+        }));
+        if is_stale() {
+            return;
+        }
 
         {
             let mut conn = db_conn.lock().unwrap();
-            let _ = db::update_text_batch(&mut conn, &items);
+            if let Err(error) = db::update_text_batch(&mut conn, results.iter().map(|(item, _)| item)) {
+                eprintln!("Не удалось записать извлечённый текст: {error}");
+                progress.write().unwrap().phase = "error".into();
+                return;
+            }
         }
         {
             let mut vidx = vectors.write().unwrap();
@@ -595,6 +605,9 @@ pub fn run_full_index(
     }
     let extract_ms = extract_start.elapsed().as_millis() as u64;
     eprintln!("[ЛЕС] Фаза 2a (текст) за {} мс: {} документов", extract_ms, text_total);
+    if reused_dwg_copies > 0 {
+        eprintln!("{}", serde_json::json!({"event":"folder_dwg_duplicate_reuse","files":reused_dwg_copies}));
+    }
 
     // Refresh semantic layout after text extraction
     refresh_semantic_layout(&db_conn, &vectors);
@@ -626,19 +639,9 @@ pub fn run_full_index(
                     .flat_map(|sub| run_ocr_worker(&ocr_bin, sub))
                     .collect();
 
-                let items: Vec<TextBatchItem> = ocr_results
-                    .iter()
-                    .map(|(it, _)| TextBatchItem {
-                        id: it.id,
-                        status: it.status,
-                        content: it.content.clone(),
-                        preview: it.preview.clone(),
-                    })
-                    .collect();
-
                 {
                     let mut conn = db_conn.lock().unwrap();
-                    let _ = db::update_text_batch(&mut conn, &items);
+                    let _ = db::update_text_batch(&mut conn, ocr_results.iter().map(|(item, _)| item));
                 }
                 {
                     let mut vidx = vectors.write().unwrap();
@@ -860,6 +863,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 status: "empty",
                                 content: String::new(),
                                 preview: String::new(),
+                                engineering_coverage: None,
                             },
                             None,
                         ));
@@ -873,6 +877,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 status: "ocr",
                                 content: capped,
                                 preview,
+                                engineering_coverage: None,
                             },
                             Some(vec),
                         ));
@@ -892,6 +897,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                     status: "empty",
                     content: String::new(),
                     preview: String::new(),
+                    engineering_coverage: None,
                 },
                 None,
             ));
@@ -969,6 +975,8 @@ fn summarize_code(ext: &str, text: &str) -> String {
 fn summarize_dwg(text: &str) -> String {
     let mut title = String::new();
     let mut layers = String::new();
+    let mut saved_labels = Vec::new();
+    let mut saved_layers = Vec::new();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Надписи и штамп: ") {
             let good: Vec<&str> = rest
@@ -991,7 +999,23 @@ fn summarize_dwg(text: &str) -> String {
             if !top_layers.is_empty() {
                 layers = format!("Слои: {}", top_layers.join(", "));
             }
+        } else if let Some(label) = line.strip_prefix("properties / text: ") {
+            if saved_labels.len() < 3 && label.chars().count() <= 90
+                && !is_boilerplate_line(label) && !saved_labels.contains(&label)
+            {
+                saved_labels.push(label);
+            }
+        } else if let Some(layer) = line.strip_prefix("properties / layer: ") {
+            if saved_layers.len() < 5 && !saved_layers.contains(&layer) {
+                saved_layers.push(layer);
+            }
         }
+    }
+    if title.is_empty() {
+        title = saved_labels.join("; ");
+    }
+    if layers.is_empty() && !saved_layers.is_empty() {
+        layers = format!("Слои: {}", saved_layers.join(", "));
     }
     match (title.is_empty(), layers.is_empty()) {
         (false, false) => format!("Чертёж: {title} · {layers}"),
@@ -1024,7 +1048,7 @@ fn summarize_excel(text: &str) -> String {
 fn build_smart_summary(ext: &str, text: &str) -> String {
     match ext {
         "dwg" | "dxf" => return summarize_dwg(text),
-        "xlsx" | "xls" | "xlsb" | "ods" => return summarize_excel(text),
+        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => return summarize_excel(text),
         "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "c" | "cpp" | "cc" | "h" | "hpp" | "go"
         | "java" | "kt" | "swift" | "cs" | "php" | "rb" | "sh" | "sql" | "asm" | "s" => {
             return summarize_code(ext, text);
@@ -1210,38 +1234,101 @@ fn normalize_version_stem(filename: &str) -> String {
     kept.join("_")
 }
 
-pub(crate) fn extract_file_text(id: i64, path: &Path, ext: &str) -> TextBatchItem {
-    let extracted: Result<String, ()> = std::panic::catch_unwind(|| match ext {
-        "dwg" => engineering::extract_dwg(path),
-        "dxf" => engineering::extract_dxf(path),
-        "ifc" => engineering::extract_ifc(path),
-        "rvt" => engineering::extract_rvt(path),
-        "docx" => extract_zip_xml_text(path, "word/document.xml"),
-        "pptx" => extract_pptx_text(path),
-        "xlsx" | "xls" | "xlsb" | "ods" => extract_excel_text(path),
-        "pdf" => extract_pdf_text(path),
-        _ => extract_plain_text(path),
+pub(crate) fn extract_file_text(
+    id: i64,
+    path: &Path,
+    ext: &str,
+    readers: crate::DocumentReaders,
+) -> TextBatchItem {
+    extract_text(id, path, ext, readers, crate::FormatReadPurpose::Index)
+}
+
+pub(crate) fn extract_original_text(
+    id: i64,
+    path: &Path,
+    ext: &str,
+    readers: crate::DocumentReaders,
+    question: &str,
+) -> TextBatchItem {
+    extract_text(id, path, ext, readers, crate::FormatReadPurpose::Original(question))
+}
+
+fn extract_native_file(
+    file: &PendingFile,
+    readers: crate::DocumentReaders,
+    last_duplicate: &mut Option<(String, TextBatchItem)>,
+) -> (TextBatchItem, bool) {
+    let path = Path::new(&file.path);
+    let Some(hash) = &file.dwg_duplicate_hash else {
+        return (extract_file_text(file.id, path, &file.ext, readers), false);
+    };
+    // Equal-size, equal-hash DWG copies are consecutive, including across batch boundaries.
+    if let Some((cached_hash, cached)) = last_duplicate {
+        if cached_hash == hash && sha256_file(path).as_ref() == Some(hash) {
+            return (TextBatchItem { id: file.id, ..cached.clone() }, true);
+        }
+    }
+    let item = extract_file_text(file.id, path, &file.ext, readers);
+    if item.status == "indexed" && sha256_file(path).as_ref() == Some(hash) {
+        *last_duplicate = Some((hash.clone(), item.clone()));
+    }
+    (item, false)
+}
+
+fn extract_text(
+    id: i64,
+    path: &Path,
+    ext: &str,
+    readers: crate::DocumentReaders,
+    purpose: crate::FormatReadPurpose<'_>,
+) -> TextBatchItem {
+    let extracted = std::panic::catch_unwind(|| {
+        if let Some(read) = readers.format_worker(ext) {
+            return read(path, purpose);
+        }
+        let text = match ext {
+            "dwg" => engineering::extract_dwg(path),
+            "dxf" => engineering::extract_dxf(path),
+            "ifc" => engineering::extract_ifc(path),
+            "rvt" => engineering::extract_rvt(path),
+            "docx" => extract_zip_xml_text(path, "word/document.xml"),
+            "doc" => Err(()),
+            "pptx" => extract_pptx_text(path),
+            "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => extract_excel_text(path, ext),
+            "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
+            _ => extract_plain_text(path),
+        }?;
+        Ok(crate::FormatText { text, engineering_coverage: None })
     })
     .unwrap_or(Err(()));
 
     match extracted {
-        Ok(raw) => {
-            let trimmed = raw.trim();
+        Ok(crate::FormatText { text, engineering_coverage }) => {
+            let trimmed = text.trim();
             if trimmed.is_empty() {
                 TextBatchItem {
                     id,
                     status: "empty",
                     content: String::new(),
                     preview: String::new(),
+                    engineering_coverage,
                 }
             } else {
-                let capped = truncate_chars(trimmed, 80_000);
+                let capped = if ext == "pdf" && readers.pdf.is_some()
+                    || readers.engineering(ext).is_some()
+                {
+                    // The native worker already bounds the UTF-8 projection.
+                    trimmed.to_owned()
+                } else {
+                    truncate_chars(trimmed, 80_000)
+                };
                 let preview = build_smart_summary(ext, &capped);
                 TextBatchItem {
                     id,
                     status: "indexed",
                     content: capped,
                     preview,
+                    engineering_coverage,
                 }
             }
         }
@@ -1250,6 +1337,7 @@ pub(crate) fn extract_file_text(id: i64, path: &Path, ext: &str) -> TextBatchIte
             status: "error",
             content: String::new(),
             preview: String::new(),
+            engineering_coverage: None,
         },
     }
 }
@@ -1336,8 +1424,14 @@ fn extract_pptx_text(path: &Path) -> Result<String, ()> {
     Ok(out)
 }
 
-fn extract_excel_text(path: &Path) -> Result<String, ()> {
-    let mut workbook = open_workbook_auto(path).map_err(|_| ())?;
+fn extract_excel_text(path: &Path, ext: &str) -> Result<String, ()> {
+    let mut workbook = match open_workbook_auto(path) {
+        Ok(workbook) => workbook,
+        // Some XLS files contain an OOXML workbook. Calamine's path-based
+        // detection selects the legacy reader solely from the extension.
+        Err(_) if ext == "xls" => Sheets::Xlsx(open_workbook(path).map_err(|_| ())?),
+        Err(_) => return Err(()),
+    };
     let sheets = workbook.sheet_names().to_vec();
     let mut out = String::new();
     for name in sheets.into_iter().take(20) {
@@ -1440,6 +1534,91 @@ pub(crate) fn build_long_doc_chunks(name: &str, content: &str) -> Vec<(String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_dwgs_share_extraction_but_keep_their_own_search_paths() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn saved_text(path: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            let text = std::fs::read_to_string(path).map_err(|_| ())?;
+            Ok(crate::FormatText { text, engineering_coverage: None })
+        }
+
+        let directory = std::env::temp_dir().join(format!("les-duplicate-dwg-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let mut conn = db::init_db(Path::new(":memory:")).unwrap();
+        for (id, name) in [(1, "Север.dwg"), (2, "Юг.dwg"), (3, "Восток.dwg")] {
+            let path = directory.join(name);
+            std::fs::write(&path, "Сохранённая маркировка").unwrap();
+            let path = path.to_string_lossy().into_owned();
+            conn.execute("INSERT INTO files (id, path, rel_path, name, dir_rel, grove, ext, species,
+                size, mtime, x, z, height, freshness, dup_count, hash)
+                VALUES (?1, ?2, ?3, ?3, '', '', 'dwg', 'cad', 1, 0, 0, 0, 0, 0, 3, ?4)",
+                rusqlite::params![id, path, name, sha256_file(Path::new(&path))]).unwrap();
+        }
+        let pending = db::load_pending_by_status(&conn, "pending").unwrap();
+        let readers = crate::DocumentReaders { dwg: Some(saved_text), ..Default::default() };
+        let mut last = None;
+        let (first, original_reused) = extract_native_file(&pending[0], readers, &mut last);
+        let (second, duplicate_reused) = extract_native_file(&pending[1], readers, &mut last);
+        assert_eq!(READS.load(Ordering::SeqCst), 1);
+        assert!(!original_reused);
+        assert!(duplicate_reused);
+        assert_eq!(first.content, second.content);
+        std::fs::write(&pending[2].path, "Другая маркировка").unwrap();
+        let (changed, changed_reused) = extract_native_file(&pending[2], readers, &mut last);
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
+        assert!(!changed_reused);
+        assert_eq!(changed.content, "Другая маркировка");
+        db::update_text_batch(&mut conn, [&first, &second, &changed]).unwrap();
+        let mut query = conn.prepare("SELECT rel_path FROM files_fts WHERE files_fts MATCH ?1 ORDER BY rowid").unwrap();
+        let paths: Vec<String> = query.query_map(["content : маркировка"], |row| row.get(0)).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        assert_eq!(paths, ["Север.dwg", "Юг.dwg", "Восток.dwg"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn engineering_readers_index_and_find_text_beyond_the_old_limit() {
+        fn saved_text(_: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
+            Ok(crate::FormatText {
+                text: format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)),
+                engineering_coverage: Some(crate::EngineeringCoverage {
+                    records_read: 10, records_indexed: 8, records_omitted: Some(5),
+                    reader_reported_gaps: false, reader_stop: None, text_truncated: true,
+                }),
+            })
+        }
+
+        let readers = crate::DocumentReaders {
+            dwg: Some(saved_text),
+            rvt: Some(saved_text),
+            ifc: Some(saved_text),
+            ..Default::default()
+        };
+        let mut conn = db::init_db(Path::new(":memory:")).unwrap();
+        conn.execute_batch("INSERT INTO files (id, path, rel_path, name, dir_rel, grove, ext, species,
+            size, mtime, x, z, height, freshness)
+            VALUES (1, '/fixture.dwg', 'fixture.dwg', 'fixture.dwg', '', '', 'dwg', 'cad', 1, 0, 0, 0, 0, 0)").unwrap();
+        for ext in ["dwg", "rvt", "ifc"] {
+            let item = extract_file_text(1, Path::new("fixture"), ext, readers);
+            assert_eq!(item.status, "indexed");
+            assert!(item.content.ends_with("Сохранённый тип элемента"));
+            db::update_text_batch(&mut conn, [&item]).unwrap();
+            let matched: i64 = conn.query_row(
+                "SELECT rowid FROM files_fts WHERE files_fts MATCH '\"Сохранённый тип элемента\"'",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(matched, 1);
+            let detail = db::load_file_detail(&conn, matched).unwrap().unwrap();
+            assert!(!detail.text_preview.contains("Сохранённый тип элемента"));
+            let coverage = detail.engineering_coverage.unwrap();
+            assert_eq!(coverage.records_indexed, 8);
+            assert_eq!(coverage.records_omitted, Some(5));
+            assert!(coverage.text_truncated);
+        }
+    }
 
     #[test]
     fn long_doc_chunks_preserve_full_900_chars_and_tail_markers() {

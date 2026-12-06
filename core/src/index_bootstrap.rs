@@ -198,11 +198,50 @@ pub fn publish(path: &Path, contract: &Value) -> Result<(), &'static str> {
             .and_then(|_| file.sync_all())
             .map_err(|_| STORAGE)?;
         drop(file);
-        fs::hard_link(&temporary, path).map_err(|_| "INDEX_CONTRACT_PUBLICATION_FAILED")?;
-        Ok(())
+        publish_unless_exists(&temporary, path)
     })();
     let _ = fs::remove_file(temporary);
     result
+}
+
+#[cfg(not(windows))]
+fn publish_unless_exists(temporary: &Path, path: &Path) -> Result<(), &'static str> {
+    fs::hard_link(temporary, path).map_err(|_| "INDEX_CONTRACT_PUBLICATION_FAILED")
+}
+
+#[cfg(windows)]
+fn publish_unless_exists(temporary: &Path, path: &Path) -> Result<(), &'static str> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, destination: *const u16, flags: u32) -> i32;
+    }
+
+    // Both names share one parent. exFAT supports renaming there, but not hard links.
+    // Omit REPLACE_EXISTING and COPY_ALLOWED so a competing publication wins intact.
+    let parent = temporary
+        .parent()
+        .ok_or(STORAGE)?
+        .canonicalize()
+        .map_err(|_| STORAGE)?;
+    let utf16 = |path: &Path| -> Result<Vec<u16>, &'static str> {
+        let name = path.file_name().ok_or("INDEX_CONTRACT_INVALID")?;
+        let absolute = parent.join(name);
+        let mut encoded: Vec<_> = absolute.as_os_str().encode_wide().collect();
+        if encoded.contains(&0) {
+            return Err("INDEX_CONTRACT_INVALID");
+        }
+        encoded.push(0);
+        Ok(encoded)
+    };
+    let source = utf16(temporary)?;
+    let target = utf16(path)?;
+    const MOVEFILE_WRITE_THROUGH: u32 = 8;
+    // SAFETY: both UTF-16 paths are terminated and live for the duration of the call.
+    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err("INDEX_CONTRACT_PUBLICATION_FAILED");
+    }
+    Ok(())
 }
 pub(crate) fn execute(request: &Value) -> Result<Value, &'static str> {
     publish(

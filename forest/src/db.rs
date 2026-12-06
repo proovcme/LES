@@ -5,8 +5,8 @@ use std::time::Instant;
 use rusqlite::{params, Connection, Result};
 
 use crate::model::{
-    species_label, FileDetail, FileRecord, FileSibling, ForestCompactTree, GroveInfo, SearchHit,
-    SearchResponse, SpeciesCount,
+    species_label, EngineeringCoverage, FileDetail, FileRecord, FileSibling, ForestCompactTree,
+    GroveInfo, SearchHit, SearchResponse, SpeciesCount,
 };
 use crate::neural::NeuralEmbedder;
 use crate::semantic::{embed_query, NeuralIndex, VectorIndex};
@@ -57,7 +57,8 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
             freshness REAL NOT NULL,
             text_status TEXT NOT NULL DEFAULT 'pending',
             text_len INTEGER NOT NULL DEFAULT 0,
-            snippet_preview TEXT NOT NULL DEFAULT ''
+            snippet_preview TEXT NOT NULL DEFAULT '',
+            engineering_coverage TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_files_species ON files(species);
@@ -101,6 +102,14 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
     let _ = conn.execute("ALTER TABLE files ADD COLUMN version_group TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN version_count INTEGER NOT NULL DEFAULT 1", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN is_latest_version INTEGER NOT NULL DEFAULT 1", []);
+    let has_coverage = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'engineering_coverage')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_coverage {
+        conn.execute("ALTER TABLE files ADD COLUMN engineering_coverage TEXT", [])?;
+    }
     Ok(conn)
 }
 
@@ -201,18 +210,24 @@ pub fn replace_scan(
     Ok(ids)
 }
 
+#[derive(Clone)]
 pub struct TextBatchItem {
     pub id: i64,
     pub status: &'static str,
     pub content: String,
     pub preview: String,
+    pub engineering_coverage: Option<EngineeringCoverage>,
 }
 
-pub fn update_text_batch(conn: &mut Connection, items: &[TextBatchItem]) -> Result<()> {
+pub fn update_text_batch<'a>(
+    conn: &mut Connection,
+    items: impl IntoIterator<Item = &'a TextBatchItem>,
+) -> Result<()> {
     let tx = conn.transaction()?;
     {
         let mut stmt_file = tx.prepare(
-            "UPDATE files SET text_status = ?1, text_len = ?2, snippet_preview = ?3 WHERE id = ?4",
+            "UPDATE files SET text_status = ?1, text_len = ?2, snippet_preview = ?3,
+                engineering_coverage = ?4 WHERE id = ?5",
         )?;
         let mut stmt_fts_del = tx.prepare("DELETE FROM files_fts WHERE rowid = ?1")?;
         let mut stmt_fts_ins = tx.prepare(
@@ -221,16 +236,17 @@ pub fn update_text_batch(conn: &mut Connection, items: &[TextBatchItem]) -> Resu
         )?;
 
         for item in items {
+            let coverage = item.engineering_coverage.as_ref().map(serde_json::to_string)
+                .transpose().map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
             stmt_file.execute(params![
                 item.status,
                 item.content.len() as i64,
                 item.preview,
+                coverage,
                 item.id
             ])?;
-            if !item.content.is_empty() {
-                stmt_fts_del.execute(params![item.id])?;
-                stmt_fts_ins.execute(params![item.id, item.content])?;
-            }
+            stmt_fts_del.execute(params![item.id])?;
+            stmt_fts_ins.execute(params![item.id, item.content])?;
         }
     }
     tx.commit()
@@ -277,12 +293,14 @@ pub struct PendingFile {
     pub grove: String,
     pub species: String,
     pub ext: String,
+    pub dwg_duplicate_hash: Option<String>,
 }
 
 pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<PendingFile>> {
     let mut stmt = conn.prepare(
-        "SELECT id, path, name, rel_path, grove, species, ext
-         FROM files WHERE text_status = ?1 ORDER BY size ASC",
+        "SELECT id, path, name, rel_path, grove, species, ext,
+                CASE WHEN ext = 'dwg' AND dup_count > 1 THEN hash END AS dwg_duplicate_hash
+         FROM files WHERE text_status = ?1 ORDER BY size, dwg_duplicate_hash, id",
     )?;
     let rows = stmt.query_map(params![status], |r| {
         Ok(PendingFile {
@@ -293,6 +311,7 @@ pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<Pen
             grove: r.get(4)?,
             species: r.get(5)?,
             ext: r.get(6)?,
+            dwg_duplicate_hash: r.get(7)?,
         })
     })?;
     let mut out = Vec::new();
@@ -811,13 +830,13 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
         return Ok(None);
     };
 
-    let text_preview: String = conn
-        .query_row(
-            "SELECT substr(content, 1, 6000) FROM files_fts WHERE rowid = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .unwrap_or_default();
+    let (text_preview, coverage): (String, Option<String>) = conn.query_row(
+        "SELECT coalesce(substr(t.content, 1, 6000), ''), f.engineering_coverage
+         FROM files f LEFT JOIN files_fts t ON t.rowid = f.id WHERE f.id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let engineering_coverage = coverage.and_then(|value| serde_json::from_str(&value).ok());
 
     let mut versions = Vec::new();
     if let Some(ref vg) = file.version_group {
@@ -895,6 +914,7 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
     Ok(Some(FileDetail {
         file,
         text_preview,
+        engineering_coverage,
         versions,
         duplicates,
         neighbors,

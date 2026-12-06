@@ -226,7 +226,13 @@ pub(crate) async fn ensure(
                 if !store.setup_edge(&contract)? {
                     let dense=contract["dense_vector_name"].as_str().ok_or("INDEX_CONTRACT_INVALID")?;
                     let sparse=contract["sparse_vector_name"].as_str().ok_or("INDEX_CONTRACT_INVALID")?;
-                    let result=runtime.block_on(store.setup_call(&context,&collection,Method::PUT,"",json!({"vectors":{dense:{"size":contract["vector_size"],"distance":"Cosine"}},"sparse_vectors":{sparse:{"modifier":"idf"}}})))?;
+                    let config = json!({
+                        "vectors": {dense: {"size": contract["vector_size"], "distance": "Cosine"}},
+                        "sparse_vectors": {sparse: {"modifier": "idf"}},
+                        "optimizers_config": {"default_segment_number": 2}
+                    });
+                    let result =
+                        runtime.block_on(store.setup_call(&context, &collection, Method::PUT, "", config))?;
                     if result!=Some(json!(true)){return Err("INDEX_STORAGE_RESPONSE_INVALID".into());}
                 }
                 let info=runtime.block_on(store.setup_call(&context,&collection,Method::GET,"",Value::Null))?.ok_or("INDEX_STORAGE_RESPONSE_INVALID")?;

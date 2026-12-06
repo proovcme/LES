@@ -260,6 +260,9 @@ pub fn run_attachments(request: &Value) -> Result<Value, &'static str> {
 pub fn run_documents(request: &Value) -> Result<Value, &'static str> {
     run_in(request, &FORMAT_POOL, 2 * 1024 * 1024 * 1024)
 }
+pub fn run_documents_fresh(request: &Value) -> Result<Value, &'static str> {
+    run_in_with_session(request, &FORMAT_POOL, 2 * 1024 * 1024 * 1024, true)
+}
 pub fn run_parsers(request: &Value) -> Result<Value, &'static str> {
     run_in(request, &PARSER_POOL, 2 * 1024 * 1024 * 1024)
 }
@@ -280,6 +283,15 @@ fn run_in(
     request: &Value,
     pool: &'static OnceLock<Mutex<Option<Session>>>,
     memory_limit: usize,
+) -> Result<Value, &'static str> {
+    run_in_with_session(request, pool, memory_limit, false)
+}
+
+fn run_in_with_session(
+    request: &Value,
+    pool: &'static OnceLock<Mutex<Option<Session>>>,
+    memory_limit: usize,
+    fresh: bool,
 ) -> Result<Value, &'static str> {
     if request["schema"] != "les.worker-host.v1" {
         return Err("WORKER_HOST_SCHEMA_INVALID");
@@ -356,7 +368,7 @@ fn run_in(
     if GENERATION.load(Ordering::SeqCst) != generation {
         return Err("WORKER_CANCELLED");
     }
-    if slot.as_ref().is_some_and(|session| session.key != key) {
+    if fresh || slot.as_ref().is_some_and(|session| session.key != key) {
         slot.take();
     }
     if slot
@@ -505,6 +517,25 @@ pub fn shutdown() -> Result<Value, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_document_retry_replaces_the_running_session() {
+        static TEST_POOL: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
+        let request = json!({"schema":"les.worker-host.v1","program":"/bin/cat","directory":"/",
+            "args":[],"context":"fresh-document-session-test","timeout_ms":5000,"input":{}});
+        let first =
+            run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, false).unwrap();
+        let queued =
+            run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, false).unwrap();
+        let retry =
+            run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, true).unwrap();
+        assert_eq!(queued["reused"], true);
+        assert_eq!(queued["worker_pid"], first["worker_pid"]);
+        assert_eq!(retry["reused"], false);
+        assert_ne!(retry["worker_pid"], first["worker_pid"]);
+        TEST_POOL.get().unwrap().lock().unwrap().take();
+    }
     #[test]
     fn malformed_requests_never_launch_a_worker() {
         assert_eq!(run(&json!({})).unwrap_err(), "WORKER_HOST_SCHEMA_INVALID");

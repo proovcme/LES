@@ -5035,6 +5035,7 @@
       "inbound": [
         "tests/test_light_chat_sections.py",
         "tests/test_light_format_worker.py",
+        "tests/test_light_native_api.py",
         "tests/test_light_native_chat_turn.py",
         "tests/test_light_native_dispatch_sources.py",
         "tests/test_light_native_document.py",
@@ -5053,7 +5054,7 @@
         "tests/test_light_ocr.py",
         "tests/test_light_pdf_readers.py"
       ],
-      "lines": 66,
+      "lines": 68,
       "module": "tests.pdf_fixtures",
       "outbound": [],
       "path": "tests/pdf_fixtures.py",
@@ -5817,14 +5818,16 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 974,
+      "lines": 1051,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
         "proxy/services/chat_evidence_context.py",
         "proxy/services/model_connection_contracts.py",
         "proxy/services/model_connection_registry_service.py",
-        "proxy/services/model_execution_preset_service.py"
+        "proxy/services/model_execution_preset_service.py",
+        "tests/pdf_fixtures.py",
+        "tests/test_light_native_document.py"
       ],
       "path": "tests/test_light_native_api.py",
       "status": "TEST_OR_TOOL_ONLY"
@@ -6033,7 +6036,9 @@
       "status": "TEST_OR_TOOL_ONLY"
     },
     {
-      "inbound": [],
+      "inbound": [
+        "tests/test_light_native_api.py"
+      ],
       "lines": 277,
       "module": "tests.test_light_native_document",
       "outbound": [
@@ -8158,7 +8163,7 @@
     "registered_api_routes": 0,
     "test_or_tool_only": 372,
     "tracked_python_files": 478,
-    "tracked_python_lines": 96639
+    "tracked_python_lines": 96718
   },
   "warnings": []
 }
