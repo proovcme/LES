@@ -12,8 +12,19 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
-fn read_document_text(path: &Path) -> Result<les_forest::FormatText, ()> {
+fn read_document_text(
+    path: &Path,
+    purpose: les_forest::FormatReadPurpose<'_>,
+) -> Result<les_forest::FormatText, ()> {
     let program = std::env::current_exe().map_err(|_| ())?;
+    let dwg = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"));
+    let mut input = json!({"schema":"les.document-convert.v1","path":path,"folder_text_only":true});
+    if dwg {
+        match purpose {
+            les_forest::FormatReadPurpose::Index => input["folder_dwg_search"] = json!(true),
+            les_forest::FormatReadPurpose::Original(question) => input["folder_question"] = json!(question),
+        }
+    }
     let request = json!({
         "schema": "les.worker-host.v1",
         "program": program,
@@ -21,21 +32,25 @@ fn read_document_text(path: &Path) -> Result<les_forest::FormatText, ()> {
         "args": ["--serve-document-formats"],
         "context": "les.format-dispatch.v1",
         "timeout_ms": 120_000,
-        "input": {"schema": "les.document-convert.v1", "path": path, "folder_text_only": true}
+        "input": input
     });
     let reply = les_core::run_native_documents(&request);
     let code = match &reply {
         Ok(reply) => reply["result"]["code"].as_str().or_else(|| reply["code"].as_str()),
         Err(code) => Some(*code),
     };
-    let reply = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"))
+    let reply = if dwg
         && matches!(
             code,
             Some("WORKER_TIMEOUT" | "WORKER_EXITED" | "ENGINEERING_READER_FAILED")
         )
     {
         eprintln!("{}", json!({"event":"folder_dwg_reader_retry","code":code}));
-        les_core::run_native_documents(&request)
+        let retry = les_core::run_native_documents_fresh(&request);
+        eprintln!("{}", json!({"event":"folder_dwg_reader_retry_result",
+            "reused":retry.as_ref().ok().and_then(|value| value["reused"].as_bool()),
+            "completed":retry.as_ref().is_ok_and(|value| value["result"]["status"] == "completed")}));
+        retry
     } else {
         reply
     };

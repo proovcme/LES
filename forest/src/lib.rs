@@ -22,8 +22,14 @@ use crate::rag_bridge::RagBridge;
 use crate::semantic::{NeuralIndex, VectorIndex};
 
 pub type TextReader = fn(&Path) -> Result<String, ()>;
-pub type FormatReader = fn(&Path) -> Result<FormatText, ()>;
+pub type FormatReader = fn(&Path, FormatReadPurpose<'_>) -> Result<FormatText, ()>;
 pub use model::{EngineeringCoverage, EngineeringStop};
+
+#[derive(Clone, Copy)]
+pub enum FormatReadPurpose<'a> {
+    Index,
+    Original(&'a str),
+}
 
 #[derive(serde::Deserialize)]
 pub struct FormatText {

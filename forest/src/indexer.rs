@@ -546,13 +546,14 @@ pub fn run_full_index(
         db::load_pending_by_status(&conn, "pending").unwrap_or_default()
     };
 
+    let mut last_dwg_duplicate = None;
+    let mut reused_dwg_copies = 0;
     let mut done = 0usize;
     for chunk in pending.chunks(32) {
         if is_stale() {
             return;
         }
-        let extract = |pf: &PendingFile| {
-            let item = extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers);
+        let with_vector = |pf: &PendingFile, item: TextBatchItem| {
             let vec = (!item.content.is_empty()).then(|| {
                 embed_document(&pf.name, &pf.rel_path, &pf.grove, &pf.species, &item.content)
             });
@@ -562,8 +563,14 @@ pub fn run_full_index(
         // spend their per-file timeout waiting behind unrelated drawings.
         let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
             .partition(|file| readers.format_worker(&file.ext).is_some());
-        let mut results: Vec<_> = parallel.into_par_iter().map(extract).collect();
-        results.extend(serial.into_iter().take_while(|_| !is_stale()).map(extract));
+        let mut results: Vec<_> = parallel.into_par_iter().map(|pf| {
+            with_vector(pf, extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers))
+        }).collect();
+        results.extend(serial.into_iter().take_while(|_| !is_stale()).map(|pf| {
+            let (item, reused) = extract_native_file(pf, readers, &mut last_dwg_duplicate);
+            reused_dwg_copies += usize::from(reused);
+            with_vector(pf, item)
+        }));
         if is_stale() {
             return;
         }
@@ -598,6 +605,9 @@ pub fn run_full_index(
     }
     let extract_ms = extract_start.elapsed().as_millis() as u64;
     eprintln!("[ЛЕС] Фаза 2a (текст) за {} мс: {} документов", extract_ms, text_total);
+    if reused_dwg_copies > 0 {
+        eprintln!("{}", serde_json::json!({"event":"folder_dwg_duplicate_reuse","files":reused_dwg_copies}));
+    }
 
     // Refresh semantic layout after text extraction
     refresh_semantic_layout(&db_conn, &vectors);
@@ -965,6 +975,8 @@ fn summarize_code(ext: &str, text: &str) -> String {
 fn summarize_dwg(text: &str) -> String {
     let mut title = String::new();
     let mut layers = String::new();
+    let mut saved_labels = Vec::new();
+    let mut saved_layers = Vec::new();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("Надписи и штамп: ") {
             let good: Vec<&str> = rest
@@ -987,7 +999,23 @@ fn summarize_dwg(text: &str) -> String {
             if !top_layers.is_empty() {
                 layers = format!("Слои: {}", top_layers.join(", "));
             }
+        } else if let Some(label) = line.strip_prefix("properties / text: ") {
+            if saved_labels.len() < 3 && label.chars().count() <= 90
+                && !is_boilerplate_line(label) && !saved_labels.contains(&label)
+            {
+                saved_labels.push(label);
+            }
+        } else if let Some(layer) = line.strip_prefix("properties / layer: ") {
+            if saved_layers.len() < 5 && !saved_layers.contains(&layer) {
+                saved_layers.push(layer);
+            }
         }
+    }
+    if title.is_empty() {
+        title = saved_labels.join("; ");
+    }
+    if layers.is_empty() && !saved_layers.is_empty() {
+        layers = format!("Слои: {}", saved_layers.join(", "));
     }
     match (title.is_empty(), layers.is_empty()) {
         (false, false) => format!("Чертёж: {title} · {layers}"),
@@ -1212,9 +1240,51 @@ pub(crate) fn extract_file_text(
     ext: &str,
     readers: crate::DocumentReaders,
 ) -> TextBatchItem {
+    extract_text(id, path, ext, readers, crate::FormatReadPurpose::Index)
+}
+
+pub(crate) fn extract_original_text(
+    id: i64,
+    path: &Path,
+    ext: &str,
+    readers: crate::DocumentReaders,
+    question: &str,
+) -> TextBatchItem {
+    extract_text(id, path, ext, readers, crate::FormatReadPurpose::Original(question))
+}
+
+fn extract_native_file(
+    file: &PendingFile,
+    readers: crate::DocumentReaders,
+    last_duplicate: &mut Option<(String, TextBatchItem)>,
+) -> (TextBatchItem, bool) {
+    let path = Path::new(&file.path);
+    let Some(hash) = &file.dwg_duplicate_hash else {
+        return (extract_file_text(file.id, path, &file.ext, readers), false);
+    };
+    // Equal-size, equal-hash DWG copies are consecutive, including across batch boundaries.
+    if let Some((cached_hash, cached)) = last_duplicate {
+        if cached_hash == hash && sha256_file(path).as_ref() == Some(hash) {
+            return (TextBatchItem { id: file.id, ..cached.clone() }, true);
+        }
+    }
+    let item = extract_file_text(file.id, path, &file.ext, readers);
+    if item.status == "indexed" && sha256_file(path).as_ref() == Some(hash) {
+        *last_duplicate = Some((hash.clone(), item.clone()));
+    }
+    (item, false)
+}
+
+fn extract_text(
+    id: i64,
+    path: &Path,
+    ext: &str,
+    readers: crate::DocumentReaders,
+    purpose: crate::FormatReadPurpose<'_>,
+) -> TextBatchItem {
     let extracted = std::panic::catch_unwind(|| {
         if let Some(read) = readers.format_worker(ext) {
-            return read(path);
+            return read(path, purpose);
         }
         let text = match ext {
             "dwg" => engineering::extract_dwg(path),
@@ -1466,8 +1536,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn duplicate_dwgs_share_extraction_but_keep_their_own_search_paths() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn saved_text(path: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            let text = std::fs::read_to_string(path).map_err(|_| ())?;
+            Ok(crate::FormatText { text, engineering_coverage: None })
+        }
+
+        let directory = std::env::temp_dir().join(format!("les-duplicate-dwg-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let mut conn = db::init_db(Path::new(":memory:")).unwrap();
+        for (id, name) in [(1, "Север.dwg"), (2, "Юг.dwg"), (3, "Восток.dwg")] {
+            let path = directory.join(name);
+            std::fs::write(&path, "Сохранённая маркировка").unwrap();
+            let path = path.to_string_lossy().into_owned();
+            conn.execute("INSERT INTO files (id, path, rel_path, name, dir_rel, grove, ext, species,
+                size, mtime, x, z, height, freshness, dup_count, hash)
+                VALUES (?1, ?2, ?3, ?3, '', '', 'dwg', 'cad', 1, 0, 0, 0, 0, 0, 3, ?4)",
+                rusqlite::params![id, path, name, sha256_file(Path::new(&path))]).unwrap();
+        }
+        let pending = db::load_pending_by_status(&conn, "pending").unwrap();
+        let readers = crate::DocumentReaders { dwg: Some(saved_text), ..Default::default() };
+        let mut last = None;
+        let (first, original_reused) = extract_native_file(&pending[0], readers, &mut last);
+        let (second, duplicate_reused) = extract_native_file(&pending[1], readers, &mut last);
+        assert_eq!(READS.load(Ordering::SeqCst), 1);
+        assert!(!original_reused);
+        assert!(duplicate_reused);
+        assert_eq!(first.content, second.content);
+        std::fs::write(&pending[2].path, "Другая маркировка").unwrap();
+        let (changed, changed_reused) = extract_native_file(&pending[2], readers, &mut last);
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
+        assert!(!changed_reused);
+        assert_eq!(changed.content, "Другая маркировка");
+        db::update_text_batch(&mut conn, [&first, &second, &changed]).unwrap();
+        let mut query = conn.prepare("SELECT rel_path FROM files_fts WHERE files_fts MATCH ?1 ORDER BY rowid").unwrap();
+        let paths: Vec<String> = query.query_map(["content : маркировка"], |row| row.get(0)).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        assert_eq!(paths, ["Север.dwg", "Юг.dwg", "Восток.dwg"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn engineering_readers_index_and_find_text_beyond_the_old_limit() {
-        fn saved_text(_: &Path) -> Result<crate::FormatText, ()> {
+        fn saved_text(_: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             Ok(crate::FormatText {
                 text: format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)),
                 engineering_coverage: Some(crate::EngineeringCoverage {

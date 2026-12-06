@@ -210,6 +210,7 @@ pub fn replace_scan(
     Ok(ids)
 }
 
+#[derive(Clone)]
 pub struct TextBatchItem {
     pub id: i64,
     pub status: &'static str,
@@ -292,12 +293,14 @@ pub struct PendingFile {
     pub grove: String,
     pub species: String,
     pub ext: String,
+    pub dwg_duplicate_hash: Option<String>,
 }
 
 pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<PendingFile>> {
     let mut stmt = conn.prepare(
-        "SELECT id, path, name, rel_path, grove, species, ext
-         FROM files WHERE text_status = ?1 ORDER BY size ASC",
+        "SELECT id, path, name, rel_path, grove, species, ext,
+                CASE WHEN ext = 'dwg' AND dup_count > 1 THEN hash END AS dwg_duplicate_hash
+         FROM files WHERE text_status = ?1 ORDER BY size, dwg_duplicate_hash, id",
     )?;
     let rows = stmt.query_map(params![status], |r| {
         Ok(PendingFile {
@@ -308,6 +311,7 @@ pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<Pen
             grove: r.get(4)?,
             species: r.get(5)?,
             ext: r.get(6)?,
+            dwg_duplicate_hash: r.get(7)?,
         })
     })?;
     let mut out = Vec::new();

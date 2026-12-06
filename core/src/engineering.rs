@@ -332,6 +332,74 @@ pub(crate) fn native_content(filename: &str, sha: &str, decoded: &Value) -> Resu
     content("les.engineering-reader.v1", &snapshot["origin"], cards)
 }
 
+pub(crate) fn native_dwg_search_content(decoded: &Value) -> Result<Value> {
+    const LIMIT: usize = 512 * 1024;
+    if decoded["schema"] != "les.engineering-reader.v1"
+        || decoded["reader"]["format"] != "dwg"
+        || decoded["coverage"]["status"] != "partial"
+    {
+        return Err(INVALID);
+    }
+    validate_objects(decoded, 20_000)?;
+    let mut objects: Vec<_> = decoded["objects"].as_array().unwrap().iter().collect();
+    objects.sort_by_key(|object| match object["section"].as_str() {
+        Some("layouts" | "layers") => 0,
+        Some("dwg_table_rows") => 1,
+        _ if object["properties"]["text"].is_string()
+            || object["properties"]["attributes"].is_array() => 1,
+        _ => 2,
+    });
+    let mut text = String::new();
+    let mut indexed = 0;
+    for object in &objects {
+        let record = dwg_search_record(object);
+        let separator = if text.is_empty() { "" } else { "\n\n" };
+        if text.len() + separator.len() + record.len() <= LIMIT {
+            text.push_str(separator);
+            text.push_str(&record);
+            indexed += 1;
+        }
+    }
+    let details = &decoded["coverage"]["details"];
+    Ok(json!({"text":text,"engineering_coverage":{
+        "records_read":objects.len(),"records_indexed":indexed,
+        "records_omitted":details["records_omitted_by_index_limit"].as_u64(),
+        "reader_reported_gaps":details["reader_reported_gaps"] == true,
+        "text_truncated":indexed < objects.len(),
+    }}))
+}
+
+fn dwg_search_record(object: &Value) -> String {
+    use std::fmt::Write as _;
+    let properties = &object["properties"];
+    let mut text = format!("ID: {}; раздел: {}; категория: {}",
+        object["native_id"].as_str().unwrap(), object["section"].as_str().unwrap(),
+        object["category"].as_str().unwrap_or("не указана"));
+    for field in ["text", "tag", "layoutName", "layer"] {
+        if let Some(value) = properties[field].as_str().filter(|value| !value.trim().is_empty()) {
+            let _ = write!(text, "\nproperties / {field}: {value}");
+        }
+    }
+    if let Some(name) = object["name"].as_str().filter(|name| !name.trim().is_empty()
+        && properties["text"] != *name && properties["layoutName"] != *name)
+    {
+        let _ = write!(text, "\nproperties / name: {name}");
+    }
+    for attribute in properties["attributes"].as_array().into_iter().flatten() {
+        let tag = attribute["tag"].as_str().unwrap_or_default();
+        let value = attribute["value"].as_str().unwrap_or_default();
+        if !tag.is_empty() || !value.is_empty() {
+            let _ = write!(text, "\nАтрибут DWG: {tag} {value}");
+        }
+    }
+    for cell in object["dwg_table_row"]["cells"].as_array().into_iter().flatten() {
+        if let Some(value) = cell["text"].as_str().filter(|value| !value.trim().is_empty()) {
+            let _ = write!(text, "\nЯчейка DWG: {value}");
+        }
+    }
+    text
+}
+
 fn content(schema: &str, origin: &Value, cards: Vec<Value>) -> Result<Value> {
     let text = cards
         .iter()
@@ -348,6 +416,37 @@ fn content(schema: &str, origin: &Value, cards: Vec<Value>) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_dwg_indexes_late_labels_and_block_attributes_before_low_priority_objects() {
+        let large_name = "Служебное обозначение".repeat(350);
+        let mut objects: Vec<_> = (0..100).map(|id| json!({
+            "object_id":format!("elements:{id}"),"section":"elements","native_id":id.to_string(),
+            "category":"INSERT","name":large_name,
+            "properties":{"Сохранённые координаты DWG":{"x":201.5}}
+        })).collect();
+        objects.extend([
+            json!({"object_id":"layouts:101","section":"layouts","native_id":"101","properties":{"layoutName":"Лист 204"}}),
+            json!({"object_id":"elements:102","section":"elements","native_id":"102","properties":{"text":"Маркировка клапана"}}),
+            json!({"object_id":"elements:103","section":"elements","native_id":"103","properties":{"attributes":[{"tag":"МАРКА","value":"КР-350"}]}}),
+            json!({"object_id":"dwg_table_rows:104","section":"dwg_table_rows","native_id":"104","properties":{},
+                "dwg_table_row":{"cells":[{"text":"Давление 12,5"}]}}),
+        ]);
+        let value = native_dwg_search_content(&json!({"schema":"les.engineering-reader.v1",
+            "coverage":{"status":"partial","details":{"records_omitted_by_index_limit":13}},
+            "reader":{"format":"dwg"},"object_count":objects.len(),"objects":objects})).unwrap();
+        let text = value["text"].as_str().unwrap();
+        for expected in ["Лист 204", "Маркировка клапана", "Атрибут DWG: МАРКА КР-350", "Давление 12,5"] {
+            assert!(text.contains(expected));
+        }
+        assert!(text.len() <= 512 * 1024);
+        assert!(!text.contains("Сохранённые координаты DWG"));
+        let coverage = &value["engineering_coverage"];
+        assert_eq!(coverage["records_omitted"], 13);
+        assert_eq!(coverage["records_read"], 104);
+        assert_eq!(coverage["records_indexed"], text.split("\n\n").count());
+        assert_eq!(coverage["text_truncated"], true);
+    }
 
     #[test]
     fn rvt_relationship_text_uses_the_resolved_type_and_saved_systems() {

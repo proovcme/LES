@@ -95,6 +95,7 @@ use std::{
 pub use worker_host::release_batch as release_batch_workers;
 pub use worker_host::run_attachments as run_native_attachments;
 pub use worker_host::run_documents as run_native_documents;
+pub use worker_host::run_documents_fresh as run_native_documents_fresh;
 pub use worker_host::run_embeddings as run_native_embeddings;
 pub use worker_host::run_ocr as run_native_ocr;
 pub use worker_host::run_parsers as run_native_parsers;

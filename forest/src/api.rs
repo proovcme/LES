@@ -509,7 +509,10 @@ async fn api_file_ask(
     let ext = detail.file.ext.clone();
     let source_size = std::fs::metadata(&safe_path).map_err(|_| (StatusCode::NOT_FOUND, "Оригинал недоступен".to_string()))?.len();
     let readers = state.readers;
-    let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &safe_path, &ext, readers))
+    let extracted = tokio::task::spawn_blocking({
+        let question = question.clone();
+        move || indexer::extract_original_text(id, &safe_path, &ext, readers, &question)
+    })
         .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Не удалось прочитать файл".to_string()))?;
     let full_text = extracted.content;
     let text_truncated = extracted.engineering_coverage.is_some_and(|coverage| coverage.text_truncated);
