@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, UNIX_EPOCH};
 
-use calamine::{open_workbook_auto, Reader};
+use calamine::{open_workbook, open_workbook_auto, Reader, Sheets};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 use rayon::prelude::*;
@@ -1030,7 +1030,7 @@ fn summarize_excel(text: &str) -> String {
 fn build_smart_summary(ext: &str, text: &str) -> String {
     match ext {
         "dwg" | "dxf" => return summarize_dwg(text),
-        "xlsx" | "xls" | "xlsb" | "ods" => return summarize_excel(text),
+        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => return summarize_excel(text),
         "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "c" | "cpp" | "cc" | "h" | "hpp" | "go"
         | "java" | "kt" | "swift" | "cs" | "php" | "rb" | "sh" | "sql" | "asm" | "s" => {
             return summarize_code(ext, text);
@@ -1230,7 +1230,7 @@ pub(crate) fn extract_file_text(
         "docx" => extract_zip_xml_text(path, "word/document.xml"),
         "doc" => readers.legacy_word.ok_or(())?(path),
         "pptx" => extract_pptx_text(path),
-        "xlsx" | "xls" | "xlsb" | "ods" => extract_excel_text(path),
+        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => extract_excel_text(path, ext),
         "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
         _ => extract_plain_text(path),
     })
@@ -1355,8 +1355,14 @@ fn extract_pptx_text(path: &Path) -> Result<String, ()> {
     Ok(out)
 }
 
-fn extract_excel_text(path: &Path) -> Result<String, ()> {
-    let mut workbook = open_workbook_auto(path).map_err(|_| ())?;
+fn extract_excel_text(path: &Path, ext: &str) -> Result<String, ()> {
+    let mut workbook = match open_workbook_auto(path) {
+        Ok(workbook) => workbook,
+        // Some XLS files contain an OOXML workbook. Calamine's path-based
+        // detection selects the legacy reader solely from the extension.
+        Err(_) if ext == "xls" => Sheets::Xlsx(open_workbook(path).map_err(|_| ())?),
+        Err(_) => return Err(()),
+    };
     let sheets = workbook.sheet_names().to_vec();
     let mut out = String::new();
     for name in sheets.into_iter().take(20) {

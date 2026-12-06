@@ -1011,6 +1011,30 @@ def test_folder_search_reads_late_pdf_pages_with_no_qdrant(folder_pdfium, gatewa
     assert any('429' in quote['text'] for quote in reply.raise_for_status().json()['citations'])
 
 
+def test_folder_search_reads_xlsm_and_xlsx_with_xls_extension(gateway):
+    from openpyxl import Workbook
+
+    client, _, directory = gateway
+    folder = directory/'Test workbooks'
+    folder.mkdir()
+    workbooks = {
+        'Legacy extension.xls': 'unique junction capacity 327',
+        'Macro workbook.xlsm': 'unique corridor width 619',
+    }
+    for name, value in workbooks.items():
+        workbook = Workbook()
+        workbook.active['A1'] = value
+        workbook.save(folder/name)
+    client.get('/folders/api/status').raise_for_status()
+    client.post('/folders/api/switch-root', json={'path':str(folder)}).raise_for_status()
+    wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready')
+    for name, value in workbooks.items():
+        hits = client.get('/folders/api/search', params={'q':value}).raise_for_status().json()['hits']
+        assert [hit['name'] for hit in hits] == [name]
+        reply = client.post(f"/folders/api/file/{hits[0]['id']}/ask", json={'question':value})
+        assert any(value in quote['text'] for quote in reply.raise_for_status().json()['citations'])
+
+
 @pytest.mark.skipif(os.name != 'nt', reason='Windows compound document reader required')
 def test_folder_search_reads_legacy_word(gateway):
     from tests.test_light_native_document import _doc_fixture

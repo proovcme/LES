@@ -230,6 +230,7 @@ pub fn is_text_extractable(ext: &str) -> bool {
             | "docx"
             | "pptx"
             | "xlsx"
+            | "xlsm"
             | "xls"
             | "xlsb"
             | "ods"
