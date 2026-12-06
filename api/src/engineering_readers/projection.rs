@@ -106,6 +106,25 @@ pub(super) fn dwg_text(entry: &Value) -> Option<&str> {
     text(&entry["text"]).or_else(|| text(&entry["text"]["text"]))
 }
 
+fn dwg_coordinates(entry: &Value) -> Map<String, Value> {
+    [
+        ("точка вставки", &entry["insertionPoint"]),
+        ("начальная точка", &entry["startPoint"]),
+        ("конечная точка", &entry["endPoint"]),
+        ("точка надписи", &entry["text"]["startPoint"]),
+    ]
+    .into_iter()
+    .filter_map(|(label, point)| {
+        let (x, y) = super::dwg_tables::xy(point)?;
+        let mut coordinates = json!({"x": x, "y": y});
+        if let Some(z) = point["z"].as_f64() {
+            coordinates["z"] = json!(z);
+        }
+        Some((label.to_owned(), coordinates))
+    })
+    .collect()
+}
+
 fn dwg_sheets<'a>(
     layouts: &'a [Value],
     elements: &'a [Value],
@@ -330,6 +349,15 @@ pub(super) fn dwg_objects(value: &Value) -> Result<DwgProjection> {
             {
                 continue;
             }
+            if section == "elements" {
+                let coordinates = dwg_coordinates(entry);
+                if !coordinates.is_empty() {
+                    properties.insert(
+                        "Сохранённые координаты DWG".into(),
+                        Value::Object(coordinates),
+                    );
+                }
+            }
             let mut object = json!({"object_id":format!("{section}:{handle}"),"section":section,
                 "native_id":handle,"name":name,"category":entry["type"],"properties":properties,
                 "identifiers":{"handle":handle},"value_semantics":"saved_dwg"});
@@ -551,6 +579,25 @@ mod tests {
     }
 
     #[test]
+    fn rvt_room_keeps_saved_planes_from_the_element_graph() {
+        let row = json!({"class_name":"RoomElem","identity":{"element_id":8},
+        "graph":{"objects":[
+            {"class_name":"Plane","start":17,"fields":{"m_origin":[1,2,3],
+                "m_xVec":[1,0,0],"m_yVec":[0,1,0]}},
+            {"class_name":"Plane","fields":{"m_origin":[4,5,6]}},
+            {"class_name":"Other","fields":{"m_origin":[4,5,6],
+                "m_xVec":[1,0,0],"m_yVec":[0,1,0]}}
+        ]}});
+        let classes = BTreeMap::from([("RoomElem".to_owned(), "elements")]);
+        let object = rvt_object(&row, &classes, &Value::Null).unwrap().unwrap();
+        assert_eq!(object["native_id"], "8");
+        assert_eq!(
+            object["properties"]["Сохранённые плоскости Revit"],
+            json!([{"начало":[1,2,3],"ось X":[1,0,0],"ось Y":[0,1,0],"смещение записи":17}])
+        );
+    }
+
+    #[test]
     fn dwg_text_uses_its_paper_space_owner_and_preserves_caption_origin() {
         let drawing = json!({"contract":"UvyazkaCadMetadata","version":1,"sections":{
             "layers":[],"blocks":[],"layouts":[
@@ -559,13 +606,18 @@ mod tests {
                 {"handle":"12","layoutName":"P02","paperSpaceTableId":"F2","tabOrder":2}],
             "elements":[
                 {"handle":"21","ownerBlockRecordSoftId":"F1","type":"MTEXT","text":"Контуры вентиляции","textHeight":5},
-                {"handle":"22","ownerBlockRecordSoftId":"F1","type":"TEXT","text":"Расход 90 м³/ч","textHeight":3},
+                {"handle":"22","ownerBlockRecordSoftId":"F1","type":"TEXT","text":"Расход 90 м³/ч","textHeight":3,
+                 "insertionPoint":{"x":12.5,"y":-3,"z":0},"endPoint":{"x":99}},
                 {"handle":"23","ownerBlockRecordSoftId":"F2","type":"MTEXT","text":"Схема освещения","textHeight":6},
                 {"handle":"24","ownerBlockRecordSoftId":"F2","type":"MTEXT","text":"Другой текст того же размера","textHeight":6},
                 {"handle":"25","ownerBlockRecordSoftId":"F0","type":"TEXT","text":"Модель","textHeight":100},
                 {"handle":"26","ownerBlockRecordSoftId":"ZZ","type":"TEXT","text":"Локальное определение блока","textHeight":100}]}});
         let rows = dwg_objects(&drawing).unwrap().objects;
         let row = |id| rows.iter().find(|row| row["native_id"] == id).unwrap();
+        assert_eq!(
+            row("22")["properties"]["Сохранённые координаты DWG"],
+            json!({"точка вставки":{"x":12.5,"y":-3.0,"z":0.0}})
+        );
         assert_eq!(
             row("22")["drawing_sheet"],
             json!({"handle":"11","name":"P01",
@@ -649,6 +701,30 @@ pub(super) fn rvt_classes(inventory: &Value) -> Result<BTreeMap<String, &'static
     Ok(selected)
 }
 
+fn rvt_vector(value: &Value) -> Option<&[Value]> {
+    let values = value.as_array()?.as_slice();
+    (values.len() == 3 && values.iter().all(Value::is_number)).then_some(values)
+}
+
+fn rvt_planes(row: &Value) -> Vec<Value> {
+    row["graph"]["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|object| object["class_name"] == "Plane")
+        .filter_map(|object| {
+            let fields = &object["fields"];
+            Some(json!({
+                "начало":rvt_vector(&fields["m_origin"])?,
+                "ось X":rvt_vector(&fields["m_xVec"])?,
+                "ось Y":rvt_vector(&fields["m_yVec"])?,
+                "смещение записи":object.get("start").and_then(Value::as_u64),
+            }))
+        })
+        .take(2)
+        .collect()
+}
+
 pub(super) fn rvt_object(
     row: &Value,
     classes: &BTreeMap<String, &'static str>,
@@ -709,6 +785,12 @@ pub(super) fn rvt_object(
             "m_mark",
         ],
     ));
+    if *section == "levels" || matches!(class, "Room" | "RoomElem") {
+        let planes = rvt_planes(row);
+        if !planes.is_empty() {
+            properties.insert("Сохранённые плоскости Revit".into(), json!(planes));
+        }
+    }
     if let Some(system_name) = text(&system["name"]) {
         properties.insert(
             "system".into(),

@@ -11,7 +11,7 @@ from backend.document_catalog import MetaDB
 from backend.pdf_reader import _native_markdown, extract_markdown
 from backend.workspace_native import catalog_call
 from proxy.services.chat_session_service import SessionConflictError
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 
 
 def test_registration_replays_only_uncommitted_files_and_preserves_ready_documents(tmp_path):
@@ -100,10 +100,9 @@ def test_registration_replays_only_uncommitted_files_and_preserves_ready_documen
 
 
 def test_native_pdf_keeps_real_page_numbers_and_scan_detection(tmp_path, monkeypatch):
-    import pypdfium2_raw
 
     api = os.getenv("LES_TEST_NATIVE_API")
-    asset = Path(pypdfium2_raw.__file__).with_name("pdfium.dll")
+    asset = pdfium_library()
     if not api or not asset.is_file() or not native_core.supports("worker_pdf"):
         pytest.skip("Build the Windows native PDF worker for this check")
     monkeypatch.delenv("LES_NATIVE_PDF_WORKER", raising=False)

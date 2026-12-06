@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 from zipfile import ZipFile
 
@@ -55,8 +54,7 @@ def test_external_source_plan_does_not_require_or_scan_derivative_directory(tmp_
 def test_pdf_dispatch_native_worker_reads_both_real_pages_without_python(tmp_path):
     program=os.getenv('LES_TEST_NATIVE_API')
     if not program:pytest.skip('Native API required')
-    import pypdfium2_raw
-    from tests.pdf_fixtures import write_pdf
+    from tests.pdf_fixtures import pdfium_library, write_pdf
     path=tmp_path/'Document with spaces.pdf';pages=[]
     for page in (1,2):
         pages.append('\n'.join(f'BT /F1 5 Tf 10 {280-row*7} Td (Page {page}; physical row {row}: section boundary evidence and source document text.) Tj ET' for row in range(35)).encode('ascii'))
@@ -64,7 +62,7 @@ def test_pdf_dispatch_native_worker_reads_both_real_pages_without_python(tmp_pat
     request={'schema':'les.document-convert.v1','pipeline':'nodes','path':str(path),'data_dir':str(tmp_path/'data'),
         'dataset_id':'ds','file_key':path.name,'source_sha256':hashlib.sha256(before).hexdigest(),
         'chunking':{'unit':'chars','chunk_size':800,'chunk_overlap':80},'minimum':20,'final_minimum':20}
-    env={**os.environ,'LES_NATIVE_PDFIUM':str(Path(pypdfium2_raw.__file__).parent/'pdfium.dll'),
+    env={**os.environ,'LES_NATIVE_PDFIUM':str(pdfium_library()),
          'PATH':str(tmp_path/'no-programs'),'PYTHONHOME':str(tmp_path/'no-python'),'PYTHONPATH':str(tmp_path/'no-code')}
     process=subprocess.run([program,'--serve-document-formats'],input=json.dumps({'request_id':1,'input':request})+'\n',
         capture_output=True,text=True,encoding='utf-8',env=env,timeout=30)
@@ -81,8 +79,7 @@ def test_pdf_dispatch_native_worker_reads_both_real_pages_without_python(tmp_pat
 def test_scan_dispatch_uses_quoted_native_settings_and_never_indexes_helper_failure(tmp_path):
     program=os.getenv('LES_TEST_NATIVE_API')
     if not program:pytest.skip('Native API required')
-    import pypdfium2_raw
-    from tests.pdf_fixtures import write_pdf
+    from tests.pdf_fixtures import pdfium_library, write_pdf
     root=tmp_path/'Native runtime';tools=root/'tools';tools.mkdir(parents=True)
     state=tmp_path/'state';state.mkdir()
     envfile=state/'.env';envfile.write_text("RAG_OCR_BACKEND='windows'\nRAG_OCR_DPI=\"150\"\n",encoding='utf-8')
@@ -92,7 +89,7 @@ def test_scan_dispatch_uses_quoted_native_settings_and_never_indexes_helper_fail
     request={'schema':'les.document-convert.v1','pipeline':'nodes','path':str(path),'data_dir':str(tmp_path/'data'),
         'dataset_id':'ds','file_key':path.name,'chunking':{'unit':'chars','chunk_size':800,'chunk_overlap':80},'minimum':20,'final_minimum':20}
     env={**os.environ,'LES_RUNTIME_HOME':str(root),'LES_STATE_ROOT':str(state),'LES_ENV_PATH':str(envfile),
-         'LES_NATIVE_PDFIUM':str(Path(pypdfium2_raw.__file__).with_name('pdfium.dll')),
+         'LES_NATIVE_PDFIUM':str(pdfium_library()),
          'PYTHONHOME':str(tmp_path/'no-python'),'PYTHONPATH':str(tmp_path/'no-application'),'PATH':str(tmp_path/'no-programs')}
     def invoke(settings):
         result=subprocess.run([program,'--serve-document-formats'],input=json.dumps({'request_id':1,'input':settings})+'\n',

@@ -972,3 +972,78 @@ def test_folder_workspace_shares_origin_without_qdrant(gateway):
     reply = client.post(f"/folders/api/file/{hit['id']}/ask", json={'question':'высота'})
     assert '29 метров' in reply.json()['citations'][0]['text']
     assert not (directory/'state/qdrant').exists()
+
+
+@pytest.fixture
+def folder_pdfium(monkeypatch):
+    from tests.pdf_fixtures import pdfium_library
+
+    library = pdfium_library()
+    if not library.is_file():
+        pytest.skip('Packaged PDFium library required')
+    monkeypatch.setenv('LES_NATIVE_PDFIUM', str(library))
+
+
+def test_folder_search_reads_late_pdf_pages_with_no_qdrant(folder_pdfium, gateway):
+    from tests.pdf_fixtures import write_pdf
+
+    client, _, directory = gateway
+    folder = directory/'Test drawings'
+    folder.mkdir()
+    pdf = folder/'Large dossier.pdf'
+    # Keep more than 1 MiB of searchable text before the last page.
+    prefix = 'Technical reference sheet ' * 8
+    page = '\n'.join(f'BT /F1 8 Tf 20 {1400-line*15} Td ({prefix}) Tj ET'
+                     for line in range(84)).encode('ascii')
+    pages = [page] * 68
+    # A large binary stream must not exclude a PDF with a small text layer.
+    write_pdf(pdf, [*pages, 'Unique annex value 429.'], page_size=(1800,1500),
+              padding_bytes=31*1024*1024)
+    assert pdf.stat().st_size > 30 * 1024 * 1024
+    client.get('/folders/api/status').raise_for_status()
+    client.post('/folders/api/switch-root', json={'path':str(folder)}).raise_for_status()
+    wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready', timeout=60)
+    hits = client.get('/folders/api/search', params={'q':'unique annex value'}).raise_for_status().json()['hits']
+    assert [hit['name'] for hit in hits] == [pdf.name]
+    reply = client.post(f"/folders/api/file/{hits[0]['id']}/ask", json={'question':'unique annex value'})
+    assert any('429' in quote['text'] for quote in reply.raise_for_status().json()['citations'])
+
+
+def test_folder_search_reads_xlsm_and_xlsx_with_xls_extension(gateway):
+    from openpyxl import Workbook
+
+    client, _, directory = gateway
+    folder = directory/'Test workbooks'
+    folder.mkdir()
+    workbooks = {
+        'Legacy extension.xls': 'unique junction capacity 327',
+        'Macro workbook.xlsm': 'unique corridor width 619',
+    }
+    for name, value in workbooks.items():
+        workbook = Workbook()
+        workbook.active['A1'] = value
+        workbook.save(folder/name)
+    client.get('/folders/api/status').raise_for_status()
+    client.post('/folders/api/switch-root', json={'path':str(folder)}).raise_for_status()
+    wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready')
+    for name, value in workbooks.items():
+        hits = client.get('/folders/api/search', params={'q':value}).raise_for_status().json()['hits']
+        assert [hit['name'] for hit in hits] == [name]
+        reply = client.post(f"/folders/api/file/{hits[0]['id']}/ask", json={'question':value})
+        assert any(value in quote['text'] for quote in reply.raise_for_status().json()['citations'])
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows compound document reader required')
+def test_folder_search_reads_legacy_word(gateway):
+    from tests.test_light_native_document import _doc_fixture
+
+    client, _, directory = gateway
+    folder = directory/'Test legacy Word'
+    folder.mkdir()
+    _doc_fixture(folder/'Legacy report.doc')
+    client.get('/folders/api/status').raise_for_status()
+    client.post('/folders/api/switch-root', json={'path':str(folder)}).raise_for_status()
+    wait_for(lambda: client.get('/folders/api/status').json()['phase'] == 'ready', timeout=60)
+    hits = client.get('/folders/api/search', params={'q':'результат'}).raise_for_status().json()['hits']
+    assert [hit['name'] for hit in hits] == ['Legacy report.doc']
+    assert 'Результат' in hits[0]['snippet']

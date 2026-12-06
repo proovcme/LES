@@ -1,9 +1,22 @@
 """Small real PDFs produced without an optional PDF authoring dependency."""
 from io import BytesIO
+from pathlib import Path
+import sys
 from PIL import Image
 
 
-def write_pdf(path, pages, *, drawing_segments=0, page_size=(300,300)):
+def pdfium_library():
+    """Return the PDFium shared library shipped with the active Python environment."""
+    import pypdfium2_raw
+
+    name = {
+        'win32': 'pdfium.dll',
+        'darwin': 'libpdfium.dylib',
+    }.get(sys.platform, 'libpdfium.so')
+    return Path(pypdfium2_raw.__file__).with_name(name)
+
+
+def write_pdf(path, pages, *, drawing_segments=0, page_size=(300,300), padding_bytes=0):
     """Accept ASCII text, literal PDF drawing operators, or None for a scan."""
     objects = [b'', b'']
     def add(data):
@@ -33,6 +46,8 @@ def write_pdf(path, pages, *, drawing_segments=0, page_size=(300,300)):
         children.append(add(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_size[0]} {page_size[1]}] /Resources << {resources} >> /Contents {content_id} 0 R >>'.encode()))
     objects[0] = b'<< /Type /Catalog /Pages 2 0 R >>'
     objects[1] = f'<< /Type /Pages /Count {len(children)} /Kids [{" ".join(f"{n} 0 R" for n in children)}] >>'.encode()
+    if padding_bytes:
+        add(stream(b' ' * padding_bytes))
     result = bytearray(b'%PDF-1.4\n')
     offsets = []
     for i, obj in enumerate(objects, 1):

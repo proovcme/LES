@@ -18,7 +18,7 @@ from backend.light_qdrant_runtime import LightQdrantRuntime
 from backend.workspace_native import catalog_call
 from proxy.services.lexical_index_service import LexicalIndex
 from tests.native_batch_fixtures import NativeBatchEmbeddings
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 from tests.test_light_native_api import free_port, wait_for
 from tests.test_light_native_batch_api import stop
 
@@ -202,7 +202,6 @@ def test_cold_native_intake_model_guard_pdf_and_owner_death(tmp_path,storage,fre
     if not program or (storage == 'server' and not qdrant) or not os.getenv('LES_CORE_LIBRARY'):
         pytest.skip('Build native intake assets for the selected storage')
     if storage=='edge' and not fresh and not os.getenv('LES_TEST_EDGE_VECTOR'):pytest.skip('Build native vector importer')
-    import pypdfium2_raw
     state=tmp_path/'state';database=state/'data/meta.db';database.parent.mkdir(parents=True)
     MetaDB(str(database))
     with sqlite3.connect(database) as db:db.execute("INSERT INTO datasets(id,name) VALUES('ds','Native folder')")
@@ -238,7 +237,7 @@ def test_cold_native_intake_model_guard_pdf_and_owner_death(tmp_path,storage,fre
         env.update(LES_LIGHT_QDRANT_URL=runtime.url if storage=='server' else f'http://127.0.0.1:{port}',
             LES_LIGHT_QDRANT_API_KEY=runtime.api_key if storage=='server' else 'intake-edge-key',
             LES_INTERNAL_INGEST_TOKEN=token,LES_STARTUP_BACKGROUND_MUTATIONS='true',
-            LES_NATIVE_PDFIUM=str(Path(pypdfium2_raw.__file__).with_name('pdfium.dll')),
+            LES_NATIVE_PDFIUM=str(pdfium_library()),
             PYTHONHOME=str(tmp_path/'no-python'),PYTHONPATH=str(tmp_path/'no-app'),PATH=str(tmp_path/'no-programs'))
         args=[program,'--listen',f'127.0.0.1:{port}','--state',str(state),'--database',str(database),'--auth-policy-file',str(auth)]
         if storage=='edge':args+=['--edge-storage',str(edge)]

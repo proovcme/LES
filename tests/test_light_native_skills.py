@@ -17,7 +17,7 @@ def host(tmp_path):
         pytest.skip('Build les-api with --skill-host and set LES_TEST_SKILL_HOST')
     standalone = tmp_path / 'Нативный исполнитель 日本語.exe'
     import shutil
-    shutil.copyfile(executable, standalone)
+    shutil.copy(executable, standalone)
     library = tmp_path / 'Библиотека'; library.mkdir()
     package = library / 'calculation'; package.mkdir()
     (package/'SKILL.md').write_text('description: Проверяемый навык\n' + 'Я字' * 7000, encoding='utf-8')

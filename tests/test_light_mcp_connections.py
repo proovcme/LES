@@ -9,6 +9,13 @@ import pytest
 from proxy.services import mcp_connection_service as service
 
 
+@pytest.fixture(autouse=True)
+def native_worker(monkeypatch):
+    executable = os.getenv('LES_TEST_NATIVE_API')
+    if executable and not os.getenv('LES_NATIVE_MCP_WORKER'):
+        monkeypatch.setenv('LES_NATIVE_MCP_WORKER', str(Path(executable).resolve()))
+
+
 @pytest.fixture
 def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "rag_meta_db_path", lambda: tmp_path / "mcp.db")

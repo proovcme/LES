@@ -137,6 +137,33 @@ impl Store {
                 .await;
         }
         let mut points = global?;
+        let literal_limit = request["literal_limit"].as_u64().unwrap_or(0) as usize;
+        if literal_limit > 0
+            && request["overview"] != true
+            && filters["doc_filter"].as_array().is_none_or(Vec::is_empty)
+        {
+            let literal = self
+                .literal_evidence(
+                    context,
+                    collection,
+                    &request,
+                    &filters,
+                    literal_limit.min(limit),
+                )
+                .await;
+            match literal {
+                Ok(mut literal) => {
+                    points.retain(|point| !literal.iter().any(|hit| hit["id"] == point["id"]));
+                    literal.extend(points);
+                    literal.truncate(limit);
+                    points = literal;
+                }
+                Err(code) => eprintln!(
+                    "{}",
+                    json!({"event":"index_literal_search_unavailable","code":code})
+                ),
+            }
+        }
         let mut hierarchy_candidates = Vec::new();
         if request["hierarchy"] == true {
             filters["node_roles"] = json!(["navigation"]);
@@ -172,6 +199,65 @@ impl Store {
             json!({"points":points,"revision":revision,"channels":["dense","bm25_postings"],"fusion":request["fusion"].as_str().unwrap_or("rrf"),"hierarchy":request["hierarchy"]==true,"hierarchy_candidates":hierarchy_candidates}),
         )
     }
+    async fn literal_evidence(
+        &self,
+        context: &Context,
+        collection: &str,
+        request: &Value,
+        filters: &Value,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let query = request["text"]
+            .as_str()
+            .ok_or("INDEX_QUERY_INVALID")?
+            .to_owned();
+        let database = context.database.clone();
+        let datasets = filters["dataset_ids"].clone();
+        let owner = collection.to_owned();
+        let ids = tokio::task::spawn_blocking(move || {
+            les_core::lexical_schema::phrase_candidates(&database, &owner, &datasets, &query, limit)
+        })
+        .await
+        .map_err(|_| "INDEX_LITERAL_SEARCH_UNAVAILABLE")??;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut filter = query_filter(filters);
+        filter["must"]
+            .as_array_mut()
+            .ok_or("INDEX_QUERY_INVALID")?
+            .push(json!({"has_id": ids}));
+        let rows = self
+            .read_owned(
+                context,
+                collection,
+                "scroll",
+                json!({"filter":filter,"limit":ids.len(),"with_payload":true,"with_vector":false}),
+            )
+            .await?;
+        let mut rows: HashMap<_, _> = rows["points"]
+            .as_array()
+            .ok_or("INDEX_READ_INVALID")?
+            .iter()
+            .cloned()
+            .map(|point| (point["id"].to_string(), point))
+            .collect();
+        Ok(ids
+            .iter()
+            .filter_map(|id| rows.remove(&id.to_string()))
+            .filter(|point| {
+                point["payload"]["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            })
+            .map(|mut point| {
+                point["score"] = json!(0.0);
+                point["retrieval_fusion"] = json!({"literal_phrase": true});
+                point
+            })
+            .collect())
+    }
+
     pub(crate) async fn lexical_hits(
         &self,
         context: &Context,

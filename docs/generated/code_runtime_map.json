@@ -401,7 +401,7 @@
         "tests/test_light_native_document.py",
         "tests/test_light_native_format_dispatch.py"
       ],
-      "lines": 127,
+      "lines": 128,
       "module": "backend.format_process",
       "outbound": [
         "backend/__init__.py",
@@ -5035,6 +5035,7 @@
       "inbound": [
         "tests/test_light_chat_sections.py",
         "tests/test_light_format_worker.py",
+        "tests/test_light_native_api.py",
         "tests/test_light_native_chat_turn.py",
         "tests/test_light_native_dispatch_sources.py",
         "tests/test_light_native_document.py",
@@ -5042,6 +5043,7 @@
         "tests/test_light_native_indexed_attachment.py",
         "tests/test_light_native_intake.py",
         "tests/test_light_native_intake_execution.py",
+        "tests/test_light_native_mail.py",
         "tests/test_light_native_numeric_evidence.py",
         "tests/test_light_native_overview.py",
         "tests/test_light_native_parser_pipeline.py",
@@ -5053,7 +5055,7 @@
         "tests/test_light_ocr.py",
         "tests/test_light_pdf_readers.py"
       ],
-      "lines": 66,
+      "lines": 81,
       "module": "tests.pdf_fixtures",
       "outbound": [],
       "path": "tests/pdf_fixtures.py",
@@ -5758,7 +5760,7 @@
     },
     {
       "inbound": [],
-      "lines": 161,
+      "lines": 168,
       "module": "tests.test_light_mcp_connections",
       "outbound": [
         "backend/native_core.py",
@@ -5817,14 +5819,16 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 974,
+      "lines": 1049,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
         "proxy/services/chat_evidence_context.py",
         "proxy/services/model_connection_contracts.py",
         "proxy/services/model_connection_registry_service.py",
-        "proxy/services/model_execution_preset_service.py"
+        "proxy/services/model_execution_preset_service.py",
+        "tests/pdf_fixtures.py",
+        "tests/test_light_native_document.py"
       ],
       "path": "tests/test_light_native_api.py",
       "status": "TEST_OR_TOOL_ONLY"
@@ -5942,7 +5946,7 @@
         "tests/test_light_native_word_window.py",
         "tools/evaluate_part_reader_chat.py"
       ],
-      "lines": 462,
+      "lines": 461,
       "module": "tests.test_light_native_chat_turn",
       "outbound": [
         "backend/light_qdrant_runtime.py",
@@ -6021,7 +6025,7 @@
     },
     {
       "inbound": [],
-      "lines": 107,
+      "lines": 104,
       "module": "tests.test_light_native_dispatch_sources",
       "outbound": [
         "backend/native_core.py",
@@ -6033,8 +6037,10 @@
       "status": "TEST_OR_TOOL_ONLY"
     },
     {
-      "inbound": [],
-      "lines": 277,
+      "inbound": [
+        "tests/test_light_native_api.py"
+      ],
+      "lines": 279,
       "module": "tests.test_light_native_document",
       "outbound": [
         "backend/converter.py",
@@ -6246,7 +6252,7 @@
         "tests/test_light_native_json_documents.py",
         "tests/test_light_native_table_publication.py"
       ],
-      "lines": 404,
+      "lines": 403,
       "module": "tests.test_light_native_index_batch",
       "outbound": [
         "backend/document_catalog.py",
@@ -6266,7 +6272,7 @@
     },
     {
       "inbound": [],
-      "lines": 108,
+      "lines": 106,
       "module": "tests.test_light_native_indexed_attachment",
       "outbound": [
         "tests/native_batch_fixtures.py",
@@ -6279,7 +6285,7 @@
     },
     {
       "inbound": [],
-      "lines": 118,
+      "lines": 117,
       "module": "tests.test_light_native_intake",
       "outbound": [
         "backend/document_catalog.py",
@@ -6302,7 +6308,7 @@
         "tests/test_light_native_retrieval_modes.py",
         "tools/evaluate_part_reader_chat.py"
       ],
-      "lines": 327,
+      "lines": 326,
       "module": "tests.test_light_native_intake_execution",
       "outbound": [
         "backend/document_catalog.py",
@@ -6345,6 +6351,7 @@
       "module": "tests.test_light_native_mail",
       "outbound": [
         "tests/native_batch_fixtures.py",
+        "tests/pdf_fixtures.py",
         "tests/test_light_native_api.py",
         "tests/test_light_native_intake_execution.py"
       ],
@@ -6452,7 +6459,7 @@
     },
     {
       "inbound": [],
-      "lines": 375,
+      "lines": 374,
       "module": "tests.test_light_native_parser_pipeline",
       "outbound": [
         "tests/pdf_fixtures.py",
@@ -6465,7 +6472,7 @@
       "inbound": [
         "tests/test_light_native_parser_pipeline.py"
       ],
-      "lines": 281,
+      "lines": 279,
       "module": "tests.test_light_native_pdf_layout",
       "outbound": [
         "proxy/services/model_connection_contracts.py",
@@ -6491,7 +6498,7 @@
     },
     {
       "inbound": [],
-      "lines": 379,
+      "lines": 377,
       "module": "tests.test_light_native_preparation",
       "outbound": [
         "backend/converter.py",
@@ -8158,7 +8165,7 @@
     "registered_api_routes": 0,
     "test_or_tool_only": 372,
     "tracked_python_files": 478,
-    "tracked_python_lines": 96639
+    "tracked_python_lines": 96725
   },
   "warnings": []
 }

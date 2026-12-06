@@ -1,6 +1,7 @@
 """Real Windows structured storage, Unicode DOC pieces and citation contracts."""
 import os
 import struct
+import sys
 from pathlib import Path
 import pytest
 from backend import native_core
@@ -228,6 +229,7 @@ def test_isolated_interpreter_receives_explicit_runtime_path(tmp_path,monkeypatc
     def isolated(operation,**kwargs):
         if operation=='worker_run':
             request=dict(kwargs['request'])
+            assert request['program'] == str(Path(sys.executable).absolute())
             request['args']=['-I',*request['args']]
             kwargs['request']=request
         return original(operation,**kwargs)

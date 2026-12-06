@@ -65,7 +65,8 @@ def prepare(file_path, data_dir, file_key, dataset_id, splitter, timings, allow_
         timeout = 1710.
     request = {
         'schema': 'les.worker-host.v1',
-        'program': str(Path(sys.executable).resolve()),
+        # A symlinked venv is located relative to the interpreter entry point.
+        'program': str(Path(sys.executable).absolute()),
         # Embedded Python's ._pth isolates it from cwd/PYTHONPATH. Pass the
         # packaged runtime explicitly, just as the API launcher does.
         'args': ['-B', '-c',

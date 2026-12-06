@@ -540,8 +540,13 @@ async fn search_view(
     } else {
         candidate_limit
     };
-    let request = json!({"collection":config["collection"],"text":query,"vector":vector,"dense_name":config["vector_names"]["dense"],
+    let mut request = json!({"collection":config["collection"],"text":query,"vector":vector,"dense_name":config["vector_names"]["dense"],
         "limit":pool_limit,"rank_constant":policy["rrf_rank_constant"],"fusion":config["fusion"],"preserve_heads":!navigation,"filters":{"dataset_ids":datasets,"doc_filter":files},"hierarchy":navigation,"overview":overview});
+    request["literal_limit"] = json!(match view {
+        ReadView::Navigation => pool_limit.min(64),
+        ReadView::Indexed => 4,
+        _ => 0,
+    });
     for attempt in 0..16 {
         let result: Result<Value> = async {
             let store_started = std::time::Instant::now();

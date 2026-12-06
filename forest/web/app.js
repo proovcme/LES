@@ -62,6 +62,8 @@ const els = {
   inspName: document.getElementById('insp-name'),
   inspPath: document.getElementById('insp-path'),
   inspMeta: document.getElementById('insp-meta'),
+  inspCoverageBox: document.getElementById('insp-coverage-box'),
+  inspCoverage: document.getElementById('insp-coverage'),
   inspSummaryBox: document.getElementById('insp-summary-box'),
   inspSummary: document.getElementById('insp-summary'),
   inspAiSummary: document.getElementById('insp-ai-summary'),
@@ -226,8 +228,15 @@ function highlightQueryTerms(escapedHtml, query) {
 
 function formatSummary(h) {
   if (!h.snippet || !h.snippet.trim()) return '';
-  const clean = sanitizeSnippet(h.snippet);
-  return state.query.trim() ? highlightQueryTerms(clean, state.query) : clean;
+  const query = state.query.trim();
+  if (!query) return sanitizeSnippet(h.snippet);
+  const plain = h.snippet.replace(/<\/?mark>/g, '');
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exact = new RegExp(escaped, 'i').exec(plain);
+  if (exact && exact.index > 0) {
+    return `…${highlightQueryTerms(sanitizeSnippet(plain.slice(exact.index)), query)}`;
+  }
+  return highlightQueryTerms(sanitizeSnippet(h.snippet), query);
 }
 
 function dirFromRelPath(relPath, fallbackGrove) {
@@ -258,7 +267,7 @@ function renderHitRow(h) {
         <span class="swatch" style="width:8px;height:8px;border-radius:50%;background:${st.color};flex-shrink:0;margin-top:6px"></span>
         <div class="doc-body">
           <div class="doc-name-line">
-            <span class="fname" title="${escapeHtml(h.rel_path)}">${nameHtml}</span>
+            <button type="button" class="fname doc-open" title="${escapeHtml(h.rel_path)}" aria-controls="inspector">${nameHtml}</button>
             ${mchip}${ver}${dup}
           </div>
           ${summaryHtml ? `<div class="doc-excerpt">${summaryHtml}</div>` : ''}
@@ -368,6 +377,28 @@ function renderInspector(detail) {
     <div><span>Изменён</span><strong>${fmtDate(f.mtime)}</strong></div>
     <div><span>Индекс</span><strong>${statusLabels[f.text_status] || f.text_status}</strong></div>
   `;
+
+  const coverage = detail.engineering_coverage;
+  if (coverage) {
+    const format = new Intl.NumberFormat('ru-RU');
+    const lines = [
+      `В индексе целиком ${format.format(coverage.records_indexed)} из ${format.format(coverage.records_read)} прочитанных записей.`,
+    ];
+    if (coverage.records_omitted > 0) lines.push(`Читалка пропустила записи (${format.format(coverage.records_omitted)}).`);
+    const stopReasons = {
+      time_limit: 'Чтение остановлено по времени. Сохранены обработанные записи.',
+      record_limit: 'Достигнут предел числа записей.',
+      reader_limit: 'Достигнут предел данных читалки.',
+    };
+    const stopReason = stopReasons[coverage.reader_stop];
+    if (stopReason) lines.push(stopReason);
+    else if (coverage.reader_reported_gaps) lines.push('Читалка сообщила о неполных данных модели.');
+    if (coverage.text_truncated) lines.push('Достигнут предел текста для поиска.');
+    els.inspCoverage.textContent = lines.join(' ');
+  } else {
+    els.inspCoverage.textContent = '';
+  }
+  els.inspCoverageBox.classList.toggle('hidden', !coverage);
 
   if (!embedded && f.snippet_preview && f.snippet_preview.trim()) {
     els.inspSummary.textContent = f.snippet_preview;
@@ -624,14 +655,21 @@ els.dupToggle.addEventListener('click', () => {
   runSearch();
 });
 
-els.tableBody.addEventListener('click', (e) => {
+els.tableBody.addEventListener('click', async (e) => {
   const tr = e.target.closest('tr[data-id]');
   if (!tr) return;
-  selectFile(Number(tr.dataset.id));
+  const id = Number(tr.dataset.id);
+  const fromKeyboard = e.detail === 0 && e.target.closest('.doc-open');
+  await selectFile(id);
+  if (fromKeyboard && state.selectedId === id && state.selectedFile) els.inspName.focus();
 });
 
 els.inspClose.addEventListener('click', () => {
+  const returnFocus = els.inspector.contains(document.activeElement);
   els.inspector.classList.add('hidden');
+  if (returnFocus && state.selectedId !== null) {
+    els.tableBody.querySelector(`tr[data-id="${state.selectedId}"] .doc-open`)?.focus();
+  }
   if (state.mode === 'thicket') requestAnimationFrame(() => thicket.resize());
   if (state.mode === 'fpv') requestAnimationFrame(() => fpv.resize());
 });
