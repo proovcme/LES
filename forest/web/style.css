@@ -1515,6 +1515,17 @@ button.status-pill:hover {
   overflow: visible !important;
   text-overflow: clip !important;
   overflow-wrap: anywhere;
+  font-family: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.doc-name-line .doc-open:focus-visible {
+  outline: 2px solid var(--forest-ink);
+  outline-offset: 3px;
+  border-radius: 2px;
 }
 .doc-excerpt {
   margin-top: 4px;

@@ -267,7 +267,7 @@ function renderHitRow(h) {
         <span class="swatch" style="width:8px;height:8px;border-radius:50%;background:${st.color};flex-shrink:0;margin-top:6px"></span>
         <div class="doc-body">
           <div class="doc-name-line">
-            <span class="fname" title="${escapeHtml(h.rel_path)}">${nameHtml}</span>
+            <button type="button" class="fname doc-open" title="${escapeHtml(h.rel_path)}" aria-controls="inspector">${nameHtml}</button>
             ${mchip}${ver}${dup}
           </div>
           ${summaryHtml ? `<div class="doc-excerpt">${summaryHtml}</div>` : ''}
@@ -655,14 +655,21 @@ els.dupToggle.addEventListener('click', () => {
   runSearch();
 });
 
-els.tableBody.addEventListener('click', (e) => {
+els.tableBody.addEventListener('click', async (e) => {
   const tr = e.target.closest('tr[data-id]');
   if (!tr) return;
-  selectFile(Number(tr.dataset.id));
+  const id = Number(tr.dataset.id);
+  const fromKeyboard = e.detail === 0 && e.target.closest('.doc-open');
+  await selectFile(id);
+  if (fromKeyboard && state.selectedId === id && state.selectedFile) els.inspName.focus();
 });
 
 els.inspClose.addEventListener('click', () => {
+  const returnFocus = els.inspector.contains(document.activeElement);
   els.inspector.classList.add('hidden');
+  if (returnFocus && state.selectedId !== null) {
+    els.tableBody.querySelector(`tr[data-id="${state.selectedId}"] .doc-open`)?.focus();
+  }
   if (state.mode === 'thicket') requestAnimationFrame(() => thicket.resize());
   if (state.mode === 'fpv') requestAnimationFrame(() => fpv.resize());
 });
