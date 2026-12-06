@@ -277,8 +277,8 @@ pub fn run_full_index(
 
         let extract_limit = match ext.as_str() {
             "pdf" if readers.pdf.is_some() => 512 * 1024 * 1024,
-            "dwg" if readers.dwg.is_some() => 1024 * 1024 * 1024,
             "doc" if readers.legacy_word.is_some() => 100 * 1024 * 1024,
+            ext if readers.engineering(ext).is_some() => 1024 * 1024 * 1024,
             _ => 30 * 1024 * 1024,
         };
         let extractable = is_text_extractable(&ext) || ext == "doc" && readers.legacy_word.is_some();
@@ -560,13 +560,8 @@ pub fn run_full_index(
         };
         // The native format worker owns one session. Parallel submissions to it
         // spend their per-file timeout waiting behind unrelated drawings.
-        let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter().partition(|file| {
-            match file.ext.as_str() {
-                "dwg" => readers.dwg.is_some(),
-                "doc" => readers.legacy_word.is_some(),
-                _ => false,
-            }
-        });
+        let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
+            .partition(|file| readers.uses_format_worker(&file.ext));
         let mut results: Vec<_> = parallel.into_par_iter().map(extract).collect();
         results.extend(serial.into_iter().take_while(|_| !is_stale()).map(extract));
         if is_stale() {
@@ -1230,8 +1225,8 @@ pub(crate) fn extract_file_text(
     let extracted: Result<String, ()> = std::panic::catch_unwind(|| match ext {
         "dwg" => readers.dwg.unwrap_or(engineering::extract_dwg)(path),
         "dxf" => engineering::extract_dxf(path),
-        "ifc" => engineering::extract_ifc(path),
-        "rvt" => engineering::extract_rvt(path),
+        "ifc" => readers.ifc.unwrap_or(engineering::extract_ifc)(path),
+        "rvt" => readers.rvt.unwrap_or(engineering::extract_rvt)(path),
         "docx" => extract_zip_xml_text(path, "word/document.xml"),
         "doc" => readers.legacy_word.ok_or(())?(path),
         "pptx" => extract_pptx_text(path),
@@ -1252,8 +1247,10 @@ pub(crate) fn extract_file_text(
                     preview: String::new(),
                 }
             } else {
-                let capped = if ext == "pdf" && readers.pdf.is_some() {
-                    // The native PDF reader already bounds its UTF-8 output.
+                let capped = if ext == "pdf" && readers.pdf.is_some()
+                    || matches!(ext, "rvt" | "ifc") && readers.engineering(ext).is_some()
+                {
+                    // The native worker already bounds the UTF-8 projection.
                     trimmed.to_owned()
                 } else {
                     truncate_chars(trimmed, 80_000)
@@ -1462,6 +1459,24 @@ pub(crate) fn build_long_doc_chunks(name: &str, content: &str) -> Vec<(String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_readers_keep_saved_properties_beyond_the_regular_preview() {
+        fn saved_text(_: &Path) -> Result<String, ()> {
+            Ok(format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)))
+        }
+
+        let readers = crate::DocumentReaders {
+            rvt: Some(saved_text),
+            ifc: Some(saved_text),
+            ..Default::default()
+        };
+        for ext in ["rvt", "ifc"] {
+            let item = extract_file_text(1, Path::new("fixture"), ext, readers);
+            assert_eq!(item.status, "indexed");
+            assert!(item.content.ends_with("Сохранённый тип элемента"));
+        }
+    }
 
     #[test]
     fn long_doc_chunks_preserve_full_900_chars_and_tail_markers() {

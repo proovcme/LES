@@ -142,7 +142,7 @@ pub fn serve() -> Result<(), &'static str> {
             input["word_parser"] = json!("docling");
         }
         input["conversion_cache"] = json!(true);
-        les_core::convert_document_with_parts(&input, &|input, part| match part {
+        let value = les_core::convert_document_with_parts(&input, &|input, part| match part {
             _ if input["part_kind"] == "word_conversion_cache" => {
                 if let Some(bytes) = part {
                     let value: Value =
@@ -159,6 +159,37 @@ pub fn serve() -> Result<(), &'static str> {
             }
             Some(bytes) => crate::document_media::read(input, bytes),
             None => external(input),
-        })
+        })?;
+        if input["folder_text_only"] == true {
+            folder_text(value)
+        } else {
+            Ok(value)
+        }
     })
+}
+
+fn folder_text(value: Value) -> Result<Value, &'static str> {
+    let text = value["text"].as_str().ok_or("NO_SEARCHABLE_TEXT")?;
+    let mut end = text.len().min(2 * 1024 * 1024);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // The local catalog needs a bounded text projection. Engineering cards
+    // can exceed the worker frame even when the file itself is small.
+    Ok(json!({"text": &text[..end]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_projection_bounds_utf8_and_drops_engineering_cards() {
+        let text = format!("x{}", "я".repeat(1024 * 1024));
+        let projected = folder_text(json!({"text":text,"engineering_cards":[{"id":"unused"}]})).unwrap();
+        let text = projected["text"].as_str().unwrap();
+        assert_eq!(text.len(), 2 * 1024 * 1024 - 1);
+        assert!(text.ends_with('я'));
+        assert!(projected.get("engineering_cards").is_none());
+    }
 }

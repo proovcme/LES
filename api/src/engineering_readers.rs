@@ -137,7 +137,7 @@ fn node_name() -> &'static str {
     }
 }
 
-fn rvt_name() -> &'static str {
+pub(crate) fn rvt_name() -> &'static str {
     if cfg!(windows) {
         "ifccs-rvt-metadata.exe"
     } else {

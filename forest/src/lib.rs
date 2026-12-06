@@ -27,7 +27,24 @@ pub type TextReader = fn(&Path) -> Result<String, ()>;
 pub struct DocumentReaders {
     pub pdf: Option<TextReader>,
     pub dwg: Option<TextReader>,
+    pub rvt: Option<TextReader>,
+    pub ifc: Option<TextReader>,
     pub legacy_word: Option<TextReader>,
+}
+
+impl DocumentReaders {
+    fn engineering(self, ext: &str) -> Option<TextReader> {
+        match ext {
+            "dwg" => self.dwg,
+            "rvt" => self.rvt,
+            "ifc" => self.ifc,
+            _ => None,
+        }
+    }
+
+    fn uses_format_worker(self, ext: &str) -> bool {
+        self.engineering(ext).is_some() || ext == "doc" && self.legacy_word.is_some()
+    }
 }
 
 pub fn router(

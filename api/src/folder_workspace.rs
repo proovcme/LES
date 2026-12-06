@@ -7,7 +7,7 @@ use axum::{
     Router,
 };
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
@@ -21,7 +21,7 @@ fn read_document_text(path: &Path) -> Result<String, ()> {
         "args": ["--serve-document-formats"],
         "context": "les.format-dispatch.v1",
         "timeout_ms": 120_000,
-        "input": {"schema": "les.document-convert.v1", "path": path}
+        "input": {"schema": "les.document-convert.v1", "path": path, "folder_text_only": true}
     }))
     .map_err(|_| ())?;
     reply["result"]["value"]["text"].as_str().map(str::to_owned).ok_or(())
@@ -45,13 +45,21 @@ pub fn routes(context: Arc<Context>) -> Router {
                     let storage = context.state_root.join("storage/folder-workspace");
                     let empty = storage.join("empty");
                     std::fs::create_dir_all(&empty)?;
+                    let kit = std::env::var_os("LES_ENGINEERING_READERS")
+                        .map(PathBuf::from)
+                        .filter(|root| root.join("reader-receipt.json").is_file());
+                    let engineering = |entry| {
+                        kit.as_ref()
+                            .filter(|root| root.join(entry).is_file())
+                            .map(|_| read_document_text as les_forest::TextReader)
+                    };
                     let readers = les_forest::DocumentReaders {
                         pdf: std::env::var_os("LES_NATIVE_PDFIUM")
                             .filter(|path| Path::new(path).is_file())
                             .map(|_| crate::pdf_text::read_folder_text as les_forest::TextReader),
-                        dwg: std::env::var_os("LES_ENGINEERING_READERS")
-                            .filter(|root| Path::new(root).join("reader-receipt.json").is_file())
-                            .map(|_| read_document_text as les_forest::TextReader),
+                        dwg: engineering("read-data.mjs"),
+                        rvt: engineering(crate::engineering_readers::rvt_name()),
+                        ifc: engineering("node_modules/web-ifc/web-ifc-node.wasm"),
                         legacy_word: cfg!(windows).then_some(read_document_text as les_forest::TextReader),
                     };
                     les_forest::router_with_readers(
