@@ -62,6 +62,8 @@ const els = {
   inspName: document.getElementById('insp-name'),
   inspPath: document.getElementById('insp-path'),
   inspMeta: document.getElementById('insp-meta'),
+  inspCoverageBox: document.getElementById('insp-coverage-box'),
+  inspCoverage: document.getElementById('insp-coverage'),
   inspSummaryBox: document.getElementById('insp-summary-box'),
   inspSummary: document.getElementById('insp-summary'),
   inspAiSummary: document.getElementById('insp-ai-summary'),
@@ -226,8 +228,15 @@ function highlightQueryTerms(escapedHtml, query) {
 
 function formatSummary(h) {
   if (!h.snippet || !h.snippet.trim()) return '';
-  const clean = sanitizeSnippet(h.snippet);
-  return state.query.trim() ? highlightQueryTerms(clean, state.query) : clean;
+  const query = state.query.trim();
+  if (!query) return sanitizeSnippet(h.snippet);
+  const plain = h.snippet.replace(/<\/?mark>/g, '');
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exact = new RegExp(escaped, 'i').exec(plain);
+  if (exact && exact.index > 0) {
+    return `…${highlightQueryTerms(sanitizeSnippet(plain.slice(exact.index)), query)}`;
+  }
+  return highlightQueryTerms(sanitizeSnippet(h.snippet), query);
 }
 
 function dirFromRelPath(relPath, fallbackGrove) {
@@ -368,6 +377,28 @@ function renderInspector(detail) {
     <div><span>Изменён</span><strong>${fmtDate(f.mtime)}</strong></div>
     <div><span>Индекс</span><strong>${statusLabels[f.text_status] || f.text_status}</strong></div>
   `;
+
+  const coverage = detail.engineering_coverage;
+  if (coverage) {
+    const format = new Intl.NumberFormat('ru-RU');
+    const lines = [
+      `В индексе целиком ${format.format(coverage.records_indexed)} из ${format.format(coverage.records_read)} прочитанных записей.`,
+    ];
+    if (coverage.records_omitted > 0) lines.push(`Читалка пропустила записи (${format.format(coverage.records_omitted)}).`);
+    const stopReasons = {
+      time_limit: 'Чтение остановлено по времени. Сохранены обработанные записи.',
+      record_limit: 'Достигнут предел числа записей.',
+      reader_limit: 'Достигнут предел данных читалки.',
+    };
+    const stopReason = stopReasons[coverage.reader_stop];
+    if (stopReason) lines.push(stopReason);
+    else if (coverage.reader_reported_gaps) lines.push('Читалка сообщила о неполных данных модели.');
+    if (coverage.text_truncated) lines.push('Достигнут предел текста для поиска.');
+    els.inspCoverage.textContent = lines.join(' ');
+  } else {
+    els.inspCoverage.textContent = '';
+  }
+  els.inspCoverageBox.classList.toggle('hidden', !coverage);
 
   if (!embedded && f.snippet_preview && f.snippet_preview.trim()) {
     els.inspSummary.textContent = f.snippet_preview;

@@ -547,7 +547,7 @@ pub fn run_full_index(
     };
 
     let mut done = 0usize;
-    for chunk in pending.chunks(64) {
+    for chunk in pending.chunks(32) {
         if is_stale() {
             return;
         }
@@ -561,23 +561,20 @@ pub fn run_full_index(
         // The native format worker owns one session. Parallel submissions to it
         // spend their per-file timeout waiting behind unrelated drawings.
         let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
-            .partition(|file| readers.uses_format_worker(&file.ext));
+            .partition(|file| readers.format_worker(&file.ext).is_some());
         let mut results: Vec<_> = parallel.into_par_iter().map(extract).collect();
         results.extend(serial.into_iter().take_while(|_| !is_stale()).map(extract));
         if is_stale() {
             return;
         }
 
-        let items: Vec<TextBatchItem> = results.iter().map(|(it, _)| TextBatchItem {
-            id: it.id,
-            status: it.status,
-            content: it.content.clone(),
-            preview: it.preview.clone(),
-        }).collect();
-
         {
             let mut conn = db_conn.lock().unwrap();
-            let _ = db::update_text_batch(&mut conn, &items);
+            if let Err(error) = db::update_text_batch(&mut conn, results.iter().map(|(item, _)| item)) {
+                eprintln!("Не удалось записать извлечённый текст: {error}");
+                progress.write().unwrap().phase = "error".into();
+                return;
+            }
         }
         {
             let mut vidx = vectors.write().unwrap();
@@ -632,19 +629,9 @@ pub fn run_full_index(
                     .flat_map(|sub| run_ocr_worker(&ocr_bin, sub))
                     .collect();
 
-                let items: Vec<TextBatchItem> = ocr_results
-                    .iter()
-                    .map(|(it, _)| TextBatchItem {
-                        id: it.id,
-                        status: it.status,
-                        content: it.content.clone(),
-                        preview: it.preview.clone(),
-                    })
-                    .collect();
-
                 {
                     let mut conn = db_conn.lock().unwrap();
-                    let _ = db::update_text_batch(&mut conn, &items);
+                    let _ = db::update_text_batch(&mut conn, ocr_results.iter().map(|(item, _)| item));
                 }
                 {
                     let mut vidx = vectors.write().unwrap();
@@ -866,6 +853,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 status: "empty",
                                 content: String::new(),
                                 preview: String::new(),
+                                engineering_coverage: None,
                             },
                             None,
                         ));
@@ -879,6 +867,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 status: "ocr",
                                 content: capped,
                                 preview,
+                                engineering_coverage: None,
                             },
                             Some(vec),
                         ));
@@ -898,6 +887,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                     status: "empty",
                     content: String::new(),
                     preview: String::new(),
+                    engineering_coverage: None,
                 },
                 None,
             ));
@@ -1222,33 +1212,40 @@ pub(crate) fn extract_file_text(
     ext: &str,
     readers: crate::DocumentReaders,
 ) -> TextBatchItem {
-    let extracted: Result<String, ()> = std::panic::catch_unwind(|| match ext {
-        "dwg" => readers.dwg.unwrap_or(engineering::extract_dwg)(path),
-        "dxf" => engineering::extract_dxf(path),
-        "ifc" => readers.ifc.unwrap_or(engineering::extract_ifc)(path),
-        "rvt" => readers.rvt.unwrap_or(engineering::extract_rvt)(path),
-        "docx" => extract_zip_xml_text(path, "word/document.xml"),
-        "doc" => readers.legacy_word.ok_or(())?(path),
-        "pptx" => extract_pptx_text(path),
-        "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => extract_excel_text(path, ext),
-        "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
-        _ => extract_plain_text(path),
+    let extracted = std::panic::catch_unwind(|| {
+        if let Some(read) = readers.format_worker(ext) {
+            return read(path);
+        }
+        let text = match ext {
+            "dwg" => engineering::extract_dwg(path),
+            "dxf" => engineering::extract_dxf(path),
+            "ifc" => engineering::extract_ifc(path),
+            "rvt" => engineering::extract_rvt(path),
+            "docx" => extract_zip_xml_text(path, "word/document.xml"),
+            "doc" => Err(()),
+            "pptx" => extract_pptx_text(path),
+            "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => extract_excel_text(path, ext),
+            "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
+            _ => extract_plain_text(path),
+        }?;
+        Ok(crate::FormatText { text, engineering_coverage: None })
     })
     .unwrap_or(Err(()));
 
     match extracted {
-        Ok(raw) => {
-            let trimmed = raw.trim();
+        Ok(crate::FormatText { text, engineering_coverage }) => {
+            let trimmed = text.trim();
             if trimmed.is_empty() {
                 TextBatchItem {
                     id,
                     status: "empty",
                     content: String::new(),
                     preview: String::new(),
+                    engineering_coverage,
                 }
             } else {
                 let capped = if ext == "pdf" && readers.pdf.is_some()
-                    || matches!(ext, "rvt" | "ifc") && readers.engineering(ext).is_some()
+                    || readers.engineering(ext).is_some()
                 {
                     // The native worker already bounds the UTF-8 projection.
                     trimmed.to_owned()
@@ -1261,6 +1258,7 @@ pub(crate) fn extract_file_text(
                     status: "indexed",
                     content: capped,
                     preview,
+                    engineering_coverage,
                 }
             }
         }
@@ -1269,6 +1267,7 @@ pub(crate) fn extract_file_text(
             status: "error",
             content: String::new(),
             preview: String::new(),
+            engineering_coverage: None,
         },
     }
 }
@@ -1467,20 +1466,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_readers_keep_saved_properties_beyond_the_regular_preview() {
-        fn saved_text(_: &Path) -> Result<String, ()> {
-            Ok(format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)))
+    fn engineering_readers_index_and_find_text_beyond_the_old_limit() {
+        fn saved_text(_: &Path) -> Result<crate::FormatText, ()> {
+            Ok(crate::FormatText {
+                text: format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)),
+                engineering_coverage: Some(crate::EngineeringCoverage {
+                    records_read: 10, records_indexed: 8, records_omitted: Some(5),
+                    reader_reported_gaps: false, reader_stop: None, text_truncated: true,
+                }),
+            })
         }
 
         let readers = crate::DocumentReaders {
+            dwg: Some(saved_text),
             rvt: Some(saved_text),
             ifc: Some(saved_text),
             ..Default::default()
         };
-        for ext in ["rvt", "ifc"] {
+        let mut conn = db::init_db(Path::new(":memory:")).unwrap();
+        conn.execute_batch("INSERT INTO files (id, path, rel_path, name, dir_rel, grove, ext, species,
+            size, mtime, x, z, height, freshness)
+            VALUES (1, '/fixture.dwg', 'fixture.dwg', 'fixture.dwg', '', '', 'dwg', 'cad', 1, 0, 0, 0, 0, 0)").unwrap();
+        for ext in ["dwg", "rvt", "ifc"] {
             let item = extract_file_text(1, Path::new("fixture"), ext, readers);
             assert_eq!(item.status, "indexed");
             assert!(item.content.ends_with("Сохранённый тип элемента"));
+            db::update_text_batch(&mut conn, [&item]).unwrap();
+            let matched: i64 = conn.query_row(
+                "SELECT rowid FROM files_fts WHERE files_fts MATCH '\"Сохранённый тип элемента\"'",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(matched, 1);
+            let detail = db::load_file_detail(&conn, matched).unwrap().unwrap();
+            assert!(!detail.text_preview.contains("Сохранённый тип элемента"));
+            let coverage = detail.engineering_coverage.unwrap();
+            assert_eq!(coverage.records_indexed, 8);
+            assert_eq!(coverage.records_omitted, Some(5));
+            assert!(coverage.text_truncated);
         }
     }
 

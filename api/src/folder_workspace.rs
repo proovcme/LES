@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
-fn read_document_text(path: &Path) -> Result<String, ()> {
+fn read_document_text(path: &Path) -> Result<les_forest::FormatText, ()> {
     let program = std::env::current_exe().map_err(|_| ())?;
     let request = json!({
         "schema": "les.worker-host.v1",
@@ -39,8 +39,8 @@ fn read_document_text(path: &Path) -> Result<String, ()> {
     } else {
         reply
     };
-    let reply = reply.map_err(|_| ())?;
-    reply["result"]["value"]["text"].as_str().map(str::to_owned).ok_or(())
+    let mut reply = reply.map_err(|_| ())?;
+    serde_json::from_value(reply["result"]["value"].take()).map_err(|_| ())
 }
 
 pub fn routes(context: Arc<Context>) -> Router {
@@ -67,7 +67,7 @@ pub fn routes(context: Arc<Context>) -> Router {
                     let engineering = |entry| {
                         kit.as_ref()
                             .filter(|root| root.join(entry).is_file())
-                            .map(|_| read_document_text as les_forest::TextReader)
+                            .map(|_| read_document_text as les_forest::FormatReader)
                     };
                     let readers = les_forest::DocumentReaders {
                         pdf: std::env::var_os("LES_NATIVE_PDFIUM")
@@ -76,7 +76,7 @@ pub fn routes(context: Arc<Context>) -> Router {
                         dwg: engineering("read-data.mjs"),
                         rvt: engineering(crate::engineering_readers::rvt_name()),
                         ifc: engineering("node_modules/web-ifc/web-ifc-node.wasm"),
-                        legacy_word: cfg!(windows).then_some(read_document_text as les_forest::TextReader),
+                        legacy_word: cfg!(windows).then_some(read_document_text as les_forest::FormatReader),
                     };
                     les_forest::router_with_readers(
                         empty,

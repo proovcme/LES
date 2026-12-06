@@ -436,6 +436,8 @@ fn build_ask_passages(content: &str, question: &str, require_match: bool) -> Vec
         .filter(|w| w.chars().count() >= 2 || (!w.is_empty() && w.bytes().all(|c| c.is_ascii_digit())))
         .map(str::to_owned)
         .collect();
+    let exact_phrase = (q_terms.len() > 1)
+        .then(|| question.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase());
 
     let mut scored: Vec<_> = blocks
         .into_iter()
@@ -447,23 +449,39 @@ fn build_ask_passages(content: &str, question: &str, require_match: bool) -> Vec
                     low.split(|c: char| !c.is_alphanumeric()).any(|word| word == term.as_str())
                 } else { low.contains(term.as_str()) }
             }).count();
-            (hits, ord, s, e, text)
+            let exact = exact_phrase.as_ref().is_some_and(|phrase| {
+                hits == q_terms.len() && low.split_whitespace().collect::<Vec<_>>().join(" ").contains(phrase)
+            });
+            (exact, hits, ord, s, e, text)
         })
         .collect();
-    if require_match { scored.retain(|row| row.0 > 0); }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    if require_match {
+        let has_exact = scored.iter().any(|row| row.0);
+        scored.retain(|row| if has_exact { row.0 } else { row.1 > 0 });
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
     scored.truncate(4);
-    scored.sort_by_key(|x| x.1);
+    scored.sort_by_key(|row| row.2);
 
     scored
         .into_iter()
         .enumerate()
-        .map(|(i, (_, _, first, last, text))| AskPassage {
+        .map(|(i, (_, _, _, first, last, text))| AskPassage {
             index: i + 1,
             locator: format!("Строки {first}–{last}"),
             text,
         })
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn exact_quote_keeps_the_phrase_and_excludes_loose_matches() {
+    let filler = "Control annotation ".repeat(90);
+    let text = format!("{filler}\nControl marker 47129");
+    let passages = build_ask_passages(&text, "Control marker 47129", true);
+    assert_eq!(passages.len(), 1);
+    assert!(passages[0].text.contains("Control marker 47129"));
 }
 
 async fn api_file_ask(
@@ -494,6 +512,7 @@ async fn api_file_ask(
     let extracted = tokio::task::spawn_blocking(move || indexer::extract_file_text(id, &safe_path, &ext, readers))
         .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Не удалось прочитать файл".to_string()))?;
     let full_text = extracted.content;
+    let text_truncated = extracted.engineering_coverage.is_some_and(|coverage| coverage.text_truncated);
     let citations = build_ask_passages(&full_text, &question, !state.llm.is_available());
     let partial = source_size > 256 * 1024 || full_text.chars().count() >= 80_000
         || !matches!(detail.file.ext.as_str(), "txt" | "md" | "log" | "csv" | "json")
@@ -501,8 +520,12 @@ async fn api_file_ask(
            < full_text.chars().filter(|c| !c.is_whitespace()).count();
     let coverage_note = if full_text.trim().is_empty() {
         "Из оригинала не удалось извлечь текст.".to_string()
+    } else if citations.is_empty() && text_truncated {
+        "В прочитанной части совпадений нет. Достигнут предел текста.".to_string()
     } else if citations.is_empty() {
         "В прочитанном тексте совпадений по запросу нет.".to_string()
+    } else if text_truncated {
+        "Достигнут предел текста. Номера строк относятся к прочитанной части.".to_string()
     } else if partial {
         format!("Отобрано фрагментов: {}. Номера строк относятся к извлечённому тексту.", citations.len())
     } else {

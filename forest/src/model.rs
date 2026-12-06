@@ -123,9 +123,30 @@ pub struct SearchResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineeringStop {
+    TimeLimit,
+    RecordLimit,
+    ReaderLimit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineeringCoverage {
+    pub records_read: usize,
+    pub records_indexed: usize,
+    pub records_omitted: Option<u64>,
+    pub reader_reported_gaps: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_stop: Option<EngineeringStop>,
+    pub text_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDetail {
     pub file: FileRecord,
     pub text_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engineering_coverage: Option<EngineeringCoverage>,
     pub versions: Vec<FileSibling>,
     pub duplicates: Vec<FileSibling>,
     pub neighbors: Vec<FileSibling>,

@@ -22,18 +22,26 @@ use crate::rag_bridge::RagBridge;
 use crate::semantic::{NeuralIndex, VectorIndex};
 
 pub type TextReader = fn(&Path) -> Result<String, ()>;
+pub type FormatReader = fn(&Path) -> Result<FormatText, ()>;
+pub use model::{EngineeringCoverage, EngineeringStop};
+
+#[derive(serde::Deserialize)]
+pub struct FormatText {
+    pub text: String,
+    pub engineering_coverage: Option<EngineeringCoverage>,
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct DocumentReaders {
     pub pdf: Option<TextReader>,
-    pub dwg: Option<TextReader>,
-    pub rvt: Option<TextReader>,
-    pub ifc: Option<TextReader>,
-    pub legacy_word: Option<TextReader>,
+    pub dwg: Option<FormatReader>,
+    pub rvt: Option<FormatReader>,
+    pub ifc: Option<FormatReader>,
+    pub legacy_word: Option<FormatReader>,
 }
 
 impl DocumentReaders {
-    fn engineering(self, ext: &str) -> Option<TextReader> {
+    fn engineering(self, ext: &str) -> Option<FormatReader> {
         match ext {
             "dwg" => self.dwg,
             "rvt" => self.rvt,
@@ -42,8 +50,8 @@ impl DocumentReaders {
         }
     }
 
-    fn uses_format_worker(self, ext: &str) -> bool {
-        self.engineering(ext).is_some() || ext == "doc" && self.legacy_word.is_some()
+    fn format_worker(self, ext: &str) -> Option<FormatReader> {
+        if ext == "doc" { self.legacy_word } else { self.engineering(ext) }
     }
 }
 

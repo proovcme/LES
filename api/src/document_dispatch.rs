@@ -170,13 +170,34 @@ pub fn serve() -> Result<(), &'static str> {
 
 fn folder_text(value: Value) -> Result<Value, &'static str> {
     let text = value["text"].as_str().ok_or("NO_SEARCHABLE_TEXT")?;
-    let mut end = text.len().min(2 * 1024 * 1024);
+    let origin = &value["metadata"]["engineering_origin"];
+    // Keep the larger drawing projection bounded independently of model text.
+    let limit = if origin["reader"]["format"] == "dwg" { 512 * 1024 } else { 2 * 1024 * 1024 };
+    let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     // The local catalog needs a bounded text projection. Engineering cards
     // can exceed the worker frame even when the file itself is small.
-    Ok(json!({"text": &text[..end]}))
+    let mut projected = json!({"text": &text[..end]});
+    if let Some(cards) = value["engineering_cards"].as_array().filter(|_| origin.is_object()) {
+        let details = &origin["coverage"]["details"];
+        let records_indexed = cards.iter().enumerate().scan(0, |offset, (i, card)| {
+            *offset += card["text"].as_str()?.len() + if i == 0 { 0 } else { 2 };
+            Some(*offset)
+        }).take_while(|offset| *offset <= end).count();
+        projected["engineering_coverage"] = json!({
+            "records_read": cards.len(),
+            "records_indexed": records_indexed,
+            "records_omitted": details["records_omitted_by_index_limit"].as_u64()
+                .or_else(|| details["skipped_records"].as_u64()),
+            "reader_reported_gaps": details["reader_reported_gaps"] == true,
+            "reader_stop": details["reader_stop"].as_str().filter(|reason|
+                matches!(*reason, "time_limit" | "record_limit" | "reader_limit")),
+            "text_truncated": end < text.len(),
+        });
+    }
+    Ok(projected)
 }
 
 #[cfg(test)]
@@ -191,5 +212,39 @@ mod tests {
         assert_eq!(text.len(), 2 * 1024 * 1024 - 1);
         assert!(text.ends_with('я'));
         assert!(projected.get("engineering_cards").is_none());
+    }
+
+    #[test]
+    fn drawing_projection_keeps_late_text_and_reports_both_limits() {
+        let late = format!("Контрольная надпись\n{}", "я".repeat(300_000));
+        let prefix = "а".repeat(100_000);
+        let value = folder_text(json!({
+            "text": format!("{prefix}\n\n{late}"),
+            "engineering_cards": [{"text":prefix},{"text":late}],
+            "metadata":{"engineering_origin":{"reader":{"format":"dwg"},
+                "coverage":{"details":{"records_omitted_by_index_limit":17}}}}
+        })).unwrap();
+        let text = value["text"].as_str().unwrap();
+        assert!(text.contains("Контрольная надпись"));
+        assert!(text.len() <= 512 * 1024);
+        assert_eq!(value["engineering_coverage"], json!({
+            "records_read":2, "records_indexed":1, "records_omitted":17,
+            "reader_reported_gaps":false, "reader_stop":null, "text_truncated":true,
+        }));
+        assert!(value.get("engineering_cards").is_none());
+    }
+
+    #[test]
+    fn model_projection_reports_reader_stop_without_transmitting_source_metadata() {
+        let value = folder_text(json!({
+            "text":"Сохранённое свойство",
+            "engineering_cards":[{"text":"Сохранённое свойство"}],
+            "metadata":{"engineering_origin":{"reader":{"format":"rvt"},
+                "source":{"filename":"fixture.rvt"},
+                "coverage":{"details":{"reader_reported_gaps":true,"reader_stop":"time_limit"}}}}
+        })).unwrap();
+        assert_eq!(value["engineering_coverage"]["reader_stop"], "time_limit");
+        assert_eq!(value["engineering_coverage"]["records_indexed"], 1);
+        assert!(value.get("metadata").is_none());
     }
 }
