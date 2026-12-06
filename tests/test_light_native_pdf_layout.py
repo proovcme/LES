@@ -4,11 +4,10 @@ from datetime import datetime, timezone
 import json
 import os
 import re
-from pathlib import Path
 import subprocess
 
 import pytest
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 from tests.test_light_native_chat_turn import native_turn
 from tests.test_light_native_api import wait_for
 
@@ -32,8 +31,7 @@ def grid(path,transform=False,thick=False,quantity='17.25',continuation=False,un
 def extract(path,**options):
     program=os.getenv('LES_TEST_NATIVE_API')
     if not program:pytest.skip('Native PDF reader required')
-    import pypdfium2_raw
-    library=Path(pypdfium2_raw.__file__).with_name('pdfium.dll')
+    library=pdfium_library()
     env={**os.environ,'PYTHONHOME':str(path.parent/'no-python'),'PYTHONPATH':str(path.parent/'no-code')}
     p=subprocess.run([program,'--serve-pdf-text',str(library)],
         input=json.dumps({'request_id':1,'input':{'path':str(path),**options}})+'\n',

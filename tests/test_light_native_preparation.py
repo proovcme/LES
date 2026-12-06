@@ -17,7 +17,7 @@ from backend.qdrant_ingestion import QdrantIngestion
 from backend.qdrant_nodes import QdrantNodes
 from backend.structure_splitter import StructureAwareSplitter
 from backend.windows_ocr import _native
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 
 
 @pytest.mark.parametrize("tokenizer", [None, lambda text: len(text.split())])
@@ -310,10 +310,9 @@ def test_docx_list_labels_restart_and_override_without_losing_clause_identity(tm
 
 @pytest.mark.parametrize('retry',['orientation','resolution','unreadable'])
 def test_native_ocr_retries_are_bounded_and_do_not_publish_empty_scan_text(tmp_path,monkeypatch,retry):
-    import pypdfium2_raw
     from backend import pdf_reader
     api=os.getenv('LES_TEST_NATIVE_API')
-    asset=Path(pypdfium2_raw.__file__).with_name('pdfium.dll')
+    asset=pdfium_library()
     if os.name!='nt' or not api or not asset.is_file():pytest.skip('Windows native OCR worker required')
     helper=tmp_path/'ocr.ps1'
     condition={'orientation':'$bytes[54] -eq 255','resolution':'[BitConverter]::ToInt32($bytes,18) -gt 900','unreadable':'$false'}[retry]
@@ -333,11 +332,10 @@ def test_native_ocr_retries_are_bounded_and_do_not_publish_empty_scan_text(tmp_p
 
 
 def test_native_windows_pdf_ocr_renders_only_nonblank_scan_pages(tmp_path, monkeypatch):
-    import pypdfium2_raw
     from backend import pdf_reader
 
     api = os.getenv('LES_TEST_NATIVE_API')
-    asset = Path(pypdfium2_raw.__file__).with_name('pdfium.dll')
+    asset = pdfium_library()
     if os.name != 'nt' or not api or not asset.is_file() or not native_core.supports('worker_pdf'):
         pytest.skip('Build the Windows PDF worker')
     helper = tmp_path / 'ocr-fixture.ps1'

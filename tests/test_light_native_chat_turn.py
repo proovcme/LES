@@ -15,7 +15,7 @@ import pytest
 from proxy.services.model_connection_registry_service import ModelConnectionRegistry
 from proxy.services.model_connection_contracts import (ConnectionLocality,ConnectionRole,CapabilityName,CapabilityObservation,CapabilitySnapshot,CapabilityState)
 from tests.test_light_native_api import free_port, wait_for, MODEL_BRIDGE_TOKEN
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 
 PATH='/api/light/internal-chat'
 HEADERS={'X-Les-Model-Token':MODEL_BRIDGE_TOKEN}
@@ -33,7 +33,6 @@ def native_turn(tmp_path, request):
     qdrant = os.getenv('LES_TEST_NATIVE_QDRANT')
     if rag and not qdrant:
         pytest.skip('Provide the native Qdrant binary for the RAG turn')
-    import pypdfium2_raw
     state=tmp_path/'Состояние 日本語';state.mkdir();database=state/'meta.db'
     seen=[];wire_receipts=[];scripts=[];blocked=Event();release=Event()
     class Model(BaseHTTPRequestHandler):
@@ -67,7 +66,7 @@ def native_turn(tmp_path, request):
     (state/'.env').write_text('TRUSTED_NETWORKS=127.0.0.1/32\nTRUSTED_NETWORK_ROLE=admin\n',encoding='utf-8')
     port=free_port();children=[];log=(state/'api.log').open('wb')
     env={**os.environ,'LES_INTERNAL_MODEL_TOKEN':MODEL_BRIDGE_TOKEN,'LES_ENV_PATH':str(state/'.env'),'LES_STARTUP_BACKGROUND_MUTATIONS':'false',
-         'LES_NATIVE_PDFIUM':str(Path(pypdfium2_raw.__file__).with_name('pdfium.dll')),
+         'LES_NATIVE_PDFIUM':str(pdfium_library()),
          'PYTHONHOME':str(tmp_path/'no-python'),'PYTHONPATH':str(tmp_path/'no-application'),'PATH':str(tmp_path/'no-programs')}
     for key in ('LES_LIGHT_QDRANT_URL','LES_LIGHT_QDRANT_API_KEY','LES_INTERNAL_INGEST_TOKEN','LES_NATIVE_EMBEDDING_SPEC'):env.pop(key,None)
     if os.getenv('LES_TEST_SKILL_PYTHON'):env['LES_SKILL_PYTHON']=os.environ['LES_TEST_SKILL_PYTHON']

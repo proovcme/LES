@@ -186,7 +186,7 @@ def exercise(tmp_path, source_files=()):
     program = os.getenv("LES_TEST_EDGE_API")
     if not program:
         pytest.skip("Build the Edge-enabled API")
-    import pypdfium2_raw
+    from tests.pdf_fixtures import pdfium_library
 
     state = tmp_path / "state"
     database = state / "data/meta.db"
@@ -203,7 +203,7 @@ def exercise(tmp_path, source_files=()):
     env.update(LES_LIGHT_QDRANT_URL=url, LES_LIGHT_QDRANT_API_KEY=key,
                LES_INTERNAL_INGEST_TOKEN="9"*64, LES_STARTUP_BACKGROUND_MUTATIONS="true",
                MAIL_IMAP_POLL_SEC="60",
-               LES_NATIVE_PDFIUM=str(Path(pypdfium2_raw.__file__).with_name("pdfium.dll")),
+               LES_NATIVE_PDFIUM=str(pdfium_library()),
                PYTHONHOME=str(tmp_path/"no-python"), PYTHONPATH=str(tmp_path/"no-app"),
                PATH=str(tmp_path/"no-programs"))
     args = [program, "--listen", f"127.0.0.1:{port}", "--state", str(state), "--database", str(database),

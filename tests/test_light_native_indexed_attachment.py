@@ -2,7 +2,6 @@
 from contextlib import closing
 import hashlib
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 from threading import Event
@@ -12,13 +11,12 @@ import pytest
 from qdrant_client import QdrantClient
 
 from tests.native_batch_fixtures import NativeBatchEmbeddings
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 from tests.test_light_native_api import free_port, wait_for
 from tests.test_light_native_intake_execution import settings
 
 
 def exercise(tmp_path, files):
-    import pypdfium2_raw
     program=os.getenv('LES_TEST_EDGE_API')
     if not program:
         pytest.skip('Build the Edge-enabled API')
@@ -32,7 +30,7 @@ def exercise(tmp_path, files):
         k in ['LES_ENV_PATH','LES_EMBED_PROFILE','BGE_MODEL','LES_NATIVE_EMBEDDING_SPEC'])}
     env.update(LES_LIGHT_QDRANT_URL=url,LES_LIGHT_QDRANT_API_KEY=key,
         LES_INTERNAL_INGEST_TOKEN='9'*64,LES_STARTUP_BACKGROUND_MUTATIONS='true',
-        LES_NATIVE_PDFIUM=str(Path(pypdfium2_raw.__file__).with_name('pdfium.dll')),
+        LES_NATIVE_PDFIUM=str(pdfium_library()),
         PYTHONHOME=str(tmp_path/'no-python'),PYTHONPATH=str(tmp_path/'no-app'),PATH=str(tmp_path/'no-programs'))
     args=[program,'--listen',f'127.0.0.1:{port}','--state',str(state),'--database',str(database),
         '--chat-owner','rust','--edge-storage',str(tmp_path/'edge')]

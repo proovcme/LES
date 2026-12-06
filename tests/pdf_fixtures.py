@@ -1,6 +1,19 @@
 """Small real PDFs produced without an optional PDF authoring dependency."""
 from io import BytesIO
+from pathlib import Path
+import sys
 from PIL import Image
+
+
+def pdfium_library():
+    """Return the PDFium shared library shipped with the active Python environment."""
+    import pypdfium2_raw
+
+    name = {
+        'win32': 'pdfium.dll',
+        'darwin': 'libpdfium.dylib',
+    }.get(sys.platform, 'libpdfium.so')
+    return Path(pypdfium2_raw.__file__).with_name(name)
 
 
 def write_pdf(path, pages, *, drawing_segments=0, page_size=(300,300), padding_bytes=0):

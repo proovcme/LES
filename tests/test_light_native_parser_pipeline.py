@@ -10,7 +10,7 @@ import zipfile
 import pytest
 from docx import Document
 from docx.oxml import parse_xml
-from tests.pdf_fixtures import write_pdf
+from tests.pdf_fixtures import pdfium_library, write_pdf
 from tests.test_light_native_pdf_layout import grid
 
 
@@ -18,8 +18,7 @@ from tests.test_light_native_pdf_layout import grid
 def converter(tmp_path):
     api=os.getenv('LES_TEST_NATIVE_API');parsers=os.getenv('LES_TEST_NATIVE_DOCUMENT_PARSERS')
     if not api or not parsers:pytest.skip('Build native API and native document parser assets')
-    import pypdfium2_raw
-    library=Path(pypdfium2_raw.__file__).with_name('pdfium.dll')
+    library=pdfium_library()
     state=tmp_path/'owned';state.mkdir()
     env={**os.environ,'LES_NATIVE_DOCUMENT_PARSERS':str(Path(parsers).resolve()),
          'LES_STATE_ROOT':str(state),'LES_NATIVE_PDFIUM':str(library),

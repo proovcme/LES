@@ -23,6 +23,11 @@ are built and which environment variables point to them. In particular,
 selects the separate Edge build. Use the locked MCP extra for the subprocess
 tests. Presence of a native asset determines whether its integration tests run.
 
+For a local native smoke test on another platform, use that platform's API
+and core binaries from the same commit. The PDF fixtures use the platform's
+PDFium from the locked Python environment. Run the independent Unicode 15.1
+comparison with Python 3.13, which supplies the matching Unicode data.
+
 ## Push and merge
 
 Start with a branch. The local hook requires a clean checkout of the outgoing

@@ -976,12 +976,10 @@ def test_folder_workspace_shares_origin_without_qdrant(gateway):
 
 @pytest.fixture
 def folder_pdfium(monkeypatch):
-    import pypdfium2_raw
+    from tests.pdf_fixtures import pdfium_library
 
-    package = Path(pypdfium2_raw.__file__).parent
-    library = next((path for name in ('pdfium.dll', 'libpdfium.dylib', 'libpdfium.so')
-                    if (path := package/name).is_file()), None)
-    if library is None:
+    library = pdfium_library()
+    if not library.is_file():
         pytest.skip('Packaged PDFium library required')
     monkeypatch.setenv('LES_NATIVE_PDFIUM', str(library))
 

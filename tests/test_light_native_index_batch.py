@@ -330,7 +330,6 @@ def test_shipping_ingestion_runs_native_coordinator_pdf_publication_cache_and_pa
     """Production entrypoint + real Rust API/Qdrant/PDF; deterministic vectors test orchestration only."""
     from types import SimpleNamespace
     import httpx
-    import pypdfium2_raw
     from qdrant_client import QdrantClient,models
     from backend import native_index_store,qdrant_support as support
     from backend.light_qdrant_runtime import LightQdrantRuntime
@@ -338,7 +337,7 @@ def test_shipping_ingestion_runs_native_coordinator_pdf_publication_cache_and_pa
     from backend.pdf_reader import read_source_page
     from proxy.services.lexical_index_service import LexicalIndex
     from tests.test_light_native_api import free_port,wait_for
-    from tests.pdf_fixtures import write_pdf
+    from tests.pdf_fixtures import pdfium_library, write_pdf
     from tests.native_batch_fixtures import NativeBatchEmbeddings
     executable=os.getenv('LES_TEST_NATIVE_API');qdrant=os.getenv('LES_TEST_NATIVE_QDRANT')
     if not executable or not qdrant:pytest.skip('Set native API and Qdrant for complete batch IO acceptance')
@@ -351,7 +350,7 @@ def test_shipping_ingestion_runs_native_coordinator_pdf_publication_cache_and_pa
     monkeypatch.setenv('LES_STATE_ROOT',str(state));monkeypatch.setenv('RAG_META_DB_PATH',str(database));monkeypatch.setenv('RAG_LEXICAL_DB_PATH',str(database))
     monkeypatch.setenv('RAG_CHUNK_UNIT','chars');monkeypatch.setenv('RAG_CHUNK_SIZE','1200');monkeypatch.setenv('RAG_CHUNK_OVERLAP','80')
     monkeypatch.setenv('LES_FORMAT_WORKER_MODE','native');monkeypatch.setenv('LES_NATIVE_PDF_WORKER',executable)
-    monkeypatch.setenv('LES_NATIVE_PDFIUM',str(Path(pypdfium2_raw.__file__).with_name('pdfium.dll')))
+    monkeypatch.setenv('LES_NATIVE_PDFIUM',str(pdfium_library()))
     monkeypatch.setattr(support,'_embedding_cache_descriptor',lambda:{'vector_size':'2','backend':'fixture','model_id':'fixture'})
     monkeypatch.setattr(support,'CHUNK_HASH_CACHE',True)
     embeddings=NativeBatchEmbeddings(database,native=True)
