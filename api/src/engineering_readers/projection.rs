@@ -352,7 +352,10 @@ pub(super) fn dwg_objects(value: &Value) -> Result<DwgProjection> {
             if section == "elements" {
                 let coordinates = dwg_coordinates(entry);
                 if !coordinates.is_empty() {
-                    properties.insert("Сохранённые координаты DWG".into(), Value::Object(coordinates));
+                    properties.insert(
+                        "Сохранённые координаты DWG".into(),
+                        Value::Object(coordinates),
+                    );
                 }
             }
             let mut object = json!({"object_id":format!("{section}:{handle}"),"section":section,
@@ -578,18 +581,20 @@ mod tests {
     #[test]
     fn rvt_room_keeps_saved_planes_from_the_element_graph() {
         let row = json!({"class_name":"RoomElem","identity":{"element_id":8},
-            "graph":{"objects":[
-                {"class_name":"Plane","start":17,"fields":{"m_origin":[1,2,3],
-                    "m_xVec":[1,0,0],"m_yVec":[0,1,0]}},
-                {"class_name":"Plane","fields":{"m_origin":[4,5,6]}},
-                {"class_name":"Other","fields":{"m_origin":[4,5,6],
-                    "m_xVec":[1,0,0],"m_yVec":[0,1,0]}}
-            ]}});
+        "graph":{"objects":[
+            {"class_name":"Plane","start":17,"fields":{"m_origin":[1,2,3],
+                "m_xVec":[1,0,0],"m_yVec":[0,1,0]}},
+            {"class_name":"Plane","fields":{"m_origin":[4,5,6]}},
+            {"class_name":"Other","fields":{"m_origin":[4,5,6],
+                "m_xVec":[1,0,0],"m_yVec":[0,1,0]}}
+        ]}});
         let classes = BTreeMap::from([("RoomElem".to_owned(), "elements")]);
         let object = rvt_object(&row, &classes, &Value::Null).unwrap().unwrap();
         assert_eq!(object["native_id"], "8");
-        assert_eq!(object["properties"]["Сохранённые плоскости Revit"],
-            json!([{"начало":[1,2,3],"ось X":[1,0,0],"ось Y":[0,1,0],"смещение записи":17}]));
+        assert_eq!(
+            object["properties"]["Сохранённые плоскости Revit"],
+            json!([{"начало":[1,2,3],"ось X":[1,0,0],"ось Y":[0,1,0],"смещение записи":17}])
+        );
     }
 
     #[test]
@@ -609,8 +614,10 @@ mod tests {
                 {"handle":"26","ownerBlockRecordSoftId":"ZZ","type":"TEXT","text":"Локальное определение блока","textHeight":100}]}});
         let rows = dwg_objects(&drawing).unwrap().objects;
         let row = |id| rows.iter().find(|row| row["native_id"] == id).unwrap();
-        assert_eq!(row("22")["properties"]["Сохранённые координаты DWG"],
-            json!({"точка вставки":{"x":12.5,"y":-3.0,"z":0.0}}));
+        assert_eq!(
+            row("22")["properties"]["Сохранённые координаты DWG"],
+            json!({"точка вставки":{"x":12.5,"y":-3.0,"z":0.0}})
+        );
         assert_eq!(
             row("22")["drawing_sheet"],
             json!({"handle":"11","name":"P01",
@@ -700,7 +707,10 @@ fn rvt_vector(value: &Value) -> Option<&[Value]> {
 }
 
 fn rvt_planes(row: &Value) -> Vec<Value> {
-    row["graph"]["objects"].as_array().into_iter().flatten()
+    row["graph"]["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|object| object["class_name"] == "Plane")
         .filter_map(|object| {
             let fields = &object["fields"];

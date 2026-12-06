@@ -524,9 +524,12 @@ mod tests {
         static TEST_POOL: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
         let request = json!({"schema":"les.worker-host.v1","program":"/bin/cat","directory":"/",
             "args":[],"context":"fresh-document-session-test","timeout_ms":5000,"input":{}});
-        let first = run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, false).unwrap();
-        let queued = run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, false).unwrap();
-        let retry = run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, true).unwrap();
+        let first =
+            run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, false).unwrap();
+        let queued =
+            run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, false).unwrap();
+        let retry =
+            run_in_with_session(&request, &TEST_POOL, 2 * 1024 * 1024 * 1024, true).unwrap();
         assert_eq!(queued["reused"], true);
         assert_eq!(queued["worker_pid"], first["worker_pid"]);
         assert_eq!(retry["reused"], false);

@@ -355,7 +355,10 @@ fn engineering(
     if fingerprint()? != before {
         return Err("SOURCE_CHANGED_DURING_INDEXING");
     }
-    if suffix == "dwg" && request["folder_text_only"] == true && request["folder_dwg_search"] == true {
+    if suffix == "dwg"
+        && request["folder_text_only"] == true
+        && request["folder_dwg_search"] == true
+    {
         return crate::engineering::native_dwg_search_content(&decoded);
     }
     let mut content = crate::engineering::native_content(

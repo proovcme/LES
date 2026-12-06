@@ -109,7 +109,12 @@ pub fn phrase_candidates(
         .map_err(|_| ERROR)?;
     let ids = statement
         .query_map(
-            params![phrase, collection, datasets.to_string(), limit.min(64) as i64],
+            params![
+                phrase,
+                collection,
+                datasets.to_string(),
+                limit.min(64) as i64
+            ],
             |row| row.get::<_, String>(0),
         )
         .map_err(|_| ERROR)?;
@@ -123,7 +128,7 @@ pub fn phrase_candidates(
             .unwrap_or_else(|| json!(id));
         Ok(point)
     })
-        .collect()
+    .collect()
 }
 
 pub(crate) fn execute(request: &Value) -> Result<Value, &'static str> {
@@ -143,19 +148,29 @@ mod tests {
     fn literal_candidates_require_the_phrase_and_keep_one_passage_per_scoped_document() {
         let mut random = [0; 8];
         getrandom::fill(&mut random).unwrap();
-        let file = std::env::temp_dir().join(format!(
-            "les-literal-{}.sqlite",
-            u64::from_ne_bytes(random)
-        ));
+        let file =
+            std::env::temp_dir().join(format!("les-literal-{}.sqlite", u64::from_ne_bytes(random)));
         initialize(&file).unwrap();
         let conn = Connection::open(&file).unwrap();
         for (collection, dataset, name, id, text) in [
-            ("index", "a", "split", "1", "pressure auxiliary control valve"),
+            (
+                "index",
+                "a",
+                "split",
+                "1",
+                "pressure auxiliary control valve",
+            ),
             ("index", "b", "foreign", "2", "pressure control valve"),
             ("other", "a", "foreign", "3", "pressure control valve"),
             ("index", "a", "main", "4", "Pressure control valve opened."),
             ("index", "a", "main", "5", "pressure control valve closed"),
-            ("index", "a", "backup", "9fb2a0a9-42c8-4407-9c2c-c01d66eae8d1", "pressure control valve measured"),
+            (
+                "index",
+                "a",
+                "backup",
+                "9fb2a0a9-42c8-4407-9c2c-c01d66eae8d1",
+                "pressure control valve measured",
+            ),
         ] {
             conn.execute(
                 "INSERT INTO lexical_chunks(collection,dataset_id,doc_name,point_id,text,content_hash,updated_at)

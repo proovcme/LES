@@ -17,13 +17,19 @@ fn read_document_text(
     purpose: les_forest::FormatReadPurpose<'_>,
 ) -> Result<les_forest::FormatText, ()> {
     let program = std::env::current_exe().map_err(|_| ())?;
-    let dwg = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"));
+    let dwg = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"));
+    let rvt = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rvt"));
     let mut input = json!({"schema":"les.document-convert.v1","path":path,"folder_text_only":true});
-    if dwg {
-        match purpose {
-            les_forest::FormatReadPurpose::Index => input["folder_dwg_search"] = json!(true),
-            les_forest::FormatReadPurpose::Original(question) => input["folder_question"] = json!(question),
+    match purpose {
+        les_forest::FormatReadPurpose::Index if dwg => input["folder_dwg_search"] = json!(true),
+        les_forest::FormatReadPurpose::Original(question) if dwg || rvt => {
+            input["folder_question"] = json!(question);
         }
+        _ => {}
     }
     let request = json!({
         "schema": "les.worker-host.v1",
@@ -36,20 +42,24 @@ fn read_document_text(
     });
     let reply = les_core::run_native_documents(&request);
     let code = match &reply {
-        Ok(reply) => reply["result"]["code"].as_str().or_else(|| reply["code"].as_str()),
+        Ok(reply) => reply["result"]["code"]
+            .as_str()
+            .or_else(|| reply["code"].as_str()),
         Err(code) => Some(*code),
     };
     let reply = if dwg
         && matches!(
             code,
             Some("WORKER_TIMEOUT" | "WORKER_EXITED" | "ENGINEERING_READER_FAILED")
-        )
-    {
+        ) {
         eprintln!("{}", json!({"event":"folder_dwg_reader_retry","code":code}));
         let retry = les_core::run_native_documents_fresh(&request);
-        eprintln!("{}", json!({"event":"folder_dwg_reader_retry_result",
+        eprintln!(
+            "{}",
+            json!({"event":"folder_dwg_reader_retry_result",
             "reused":retry.as_ref().ok().and_then(|value| value["reused"].as_bool()),
-            "completed":retry.as_ref().is_ok_and(|value| value["result"]["status"] == "completed")}));
+            "completed":retry.as_ref().is_ok_and(|value| value["result"]["status"] == "completed")})
+        );
         retry
     } else {
         reply
@@ -91,7 +101,8 @@ pub fn routes(context: Arc<Context>) -> Router {
                         dwg: engineering("read-data.mjs"),
                         rvt: engineering(crate::engineering_readers::rvt_name()),
                         ifc: engineering("node_modules/web-ifc/web-ifc-node.wasm"),
-                        legacy_word: cfg!(windows).then_some(read_document_text as les_forest::FormatReader),
+                        legacy_word: cfg!(windows)
+                            .then_some(read_document_text as les_forest::FormatReader),
                     };
                     les_forest::router_with_readers(
                         empty,

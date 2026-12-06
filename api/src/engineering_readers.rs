@@ -421,7 +421,8 @@ fn rvt(
                 omissions += 1;
             }
         }
-        if summary["record_count"] != returned || summary["pagination"]["returned"] != returned
+        if summary["record_count"] != returned
+            || summary["pagination"]["returned"] != returned
             || returned > page_size
         {
             return Err(FAILED);
@@ -440,16 +441,17 @@ fn rvt(
         }
         offset = next;
     }
-    incomplete |= reader_stop.is_some() || rvt_details(
-        readers,
-        original,
-        &request,
-        &output,
-        &inventory["schema_sha256"],
-        &mut objects,
-        deadline,
-    )
-    .unwrap_or(true);
+    incomplete |= reader_stop.is_some()
+        || rvt_details(
+            readers,
+            original,
+            &request,
+            &output,
+            &inventory["schema_sha256"],
+            &mut objects,
+            deadline,
+        )
+        .unwrap_or(true);
     rvt_context(&mut objects);
     Ok((
         objects,

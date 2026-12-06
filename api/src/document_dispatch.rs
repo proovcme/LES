@@ -175,7 +175,12 @@ fn folder_text(value: Value, question: Option<&str>) -> Result<Value, &'static s
     let text = value["text"].as_str().ok_or("NO_SEARCHABLE_TEXT")?;
     let origin = &value["metadata"]["engineering_origin"];
     let dwg = origin["reader"]["format"] == "dwg";
-    let limit = if dwg && question.is_none() { 512 * 1024 } else { 2 * 1024 * 1024 };
+    let rvt = origin["reader"]["format"] == "rvt";
+    let limit = if dwg && question.is_none() {
+        512 * 1024
+    } else {
+        2 * 1024 * 1024
+    };
     let mut end = text.len().min(limit);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -183,16 +188,39 @@ fn folder_text(value: Value, question: Option<&str>) -> Result<Value, &'static s
     // The local catalog needs a bounded text projection. Engineering cards
     // can exceed the worker frame even when the file itself is small.
     let mut projected = json!({"text": &text[..end]});
-    if let Some(cards) = value["engineering_cards"].as_array().filter(|_| origin.is_object()) {
+    if let Some(cards) = value["engineering_cards"]
+        .as_array()
+        .filter(|_| origin.is_object())
+    {
         let details = &origin["coverage"]["details"];
-        let mut records_indexed = cards.iter().enumerate().scan(0, |offset, (i, card)| {
-            *offset += card["text"].as_str()?.len() + if i == 0 { 0 } else { 2 };
-            Some(*offset)
-        }).take_while(|offset| *offset <= end).count();
-        if let Some(question) = question.filter(|_| dwg && end < text.len()) {
-            let (excerpt, count) = prioritize_dwg_quotes(cards, question, limit);
+        let mut records_indexed = cards
+            .iter()
+            .enumerate()
+            .scan(0, |offset, (i, card)| {
+                *offset += card["text"].as_str()?.len() + if i == 0 { 0 } else { 2 };
+                Some(*offset)
+            })
+            .take_while(|offset| *offset <= end)
+            .count();
+        let mut text_truncated = end < text.len();
+        if let Some(question) = question.filter(|_| (dwg || rvt) && text_truncated) {
+            let (excerpt, count) = prioritize_engineering_quotes(cards, question, limit);
             projected["text"] = json!(excerpt);
             records_indexed = count;
+        } else if rvt && text_truncated && question.is_none() {
+            let heading = origin["source"]["filename"]
+                .as_str()
+                .map(|name| format!("# {name} — "));
+            let (excerpt, count) = pack_engineering_records(
+                cards
+                    .iter()
+                    .filter_map(|card| card["text"].as_str())
+                    .map(|text| compact_rvt_record(text, heading.as_deref())),
+                limit,
+            );
+            projected["text"] = json!(excerpt);
+            records_indexed = count;
+            text_truncated = count < cards.len();
         }
         projected["engineering_coverage"] = json!({
             "records_read": cards.len(),
@@ -202,27 +230,61 @@ fn folder_text(value: Value, question: Option<&str>) -> Result<Value, &'static s
             "reader_reported_gaps": details["reader_reported_gaps"] == true,
             "reader_stop": details["reader_stop"].as_str().filter(|reason|
                 matches!(*reason, "time_limit" | "record_limit" | "reader_limit")),
-            "text_truncated": end < text.len(),
+            "text_truncated": text_truncated,
         });
     }
     Ok(projected)
 }
 
-fn prioritize_dwg_quotes(cards: &[Value], question: &str, limit: usize) -> (String, usize) {
+fn compact_rvt_record(text: &str, heading: Option<&str>) -> String {
+    let text = heading
+        .and_then(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            // This fixed line describes the reader and carries no saved RVT data.
+            (index != 2 || line != "Сохранённые свойства объекта; прочитана часть файла.")
+                .then_some(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn prioritize_engineering_quotes(cards: &[Value], question: &str, limit: usize) -> (String, usize) {
     use std::cmp::Reverse;
-    let phrase = question.chars().take(500).collect::<String>().to_lowercase();
-    let terms: Vec<_> = phrase.split(|c: char| !c.is_alphanumeric())
-        .filter(|term| !term.is_empty()).take(24).collect();
-    let mut ranked: Vec<_> = cards.iter().filter_map(|card| card["text"].as_str()).map(|text| {
-        let folded = text.to_lowercase();
-        let hits = terms.iter().filter(|term| folded.contains(**term)).count();
-        let exact = !terms.is_empty() && folded.contains(&phrase);
-        (Reverse((exact, hits)), text)
-    }).collect();
+    let phrase = question
+        .chars()
+        .take(500)
+        .collect::<String>()
+        .to_lowercase();
+    let terms: Vec<_> = phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .take(24)
+        .collect();
+    let mut ranked: Vec<_> = cards
+        .iter()
+        .filter_map(|card| card["text"].as_str())
+        .map(|text| {
+            let folded = text.to_lowercase();
+            let hits = terms.iter().filter(|term| folded.contains(**term)).count();
+            let exact = !terms.is_empty() && folded.contains(&phrase);
+            (Reverse((exact, hits)), text)
+        })
+        .collect();
     ranked.sort_by_key(|(score, _)| *score);
+    pack_engineering_records(ranked.into_iter().map(|(_, text)| text), limit)
+}
+
+fn pack_engineering_records<T: AsRef<str>>(
+    records: impl IntoIterator<Item = T>,
+    limit: usize,
+) -> (String, usize) {
     let mut result = String::new();
     let mut count = 0;
-    for (_, text) in ranked {
+    for record in records {
+        let text = record.as_ref();
         let separator = if count == 0 { "" } else { "\n\n" };
         if result.len() + separator.len() + text.len() <= limit {
             result.push_str(separator);
@@ -241,10 +303,14 @@ mod tests {
     fn dwg_original_uses_the_question_to_keep_late_coordinates_with_the_annotation() {
         let early = "Служебная геометрия.\n".repeat(60_000);
         let late = "Маркировка клапана\nСохранённые координаты DWG: x = 912.5";
-        let value = folder_text(json!({"text":format!("{early}\n\n{late}"),
-            "engineering_cards":[{"text":early},{"text":late}],
-            "metadata":{"engineering_origin":{"reader":{"format":"dwg"}}}
-        }), Some("Маркировка клапана")).unwrap();
+        let value = folder_text(
+            json!({"text":format!("{early}\n\n{late}"),
+                "engineering_cards":[{"text":early},{"text":late}],
+                "metadata":{"engineering_origin":{"reader":{"format":"dwg"}}}
+            }),
+            Some("Маркировка клапана"),
+        )
+        .unwrap();
         assert!(value["text"].as_str().unwrap().starts_with(late));
         assert_eq!(value["engineering_coverage"]["text_truncated"], true);
         assert_eq!(value["engineering_coverage"]["records_indexed"], 1);
@@ -253,7 +319,11 @@ mod tests {
     #[test]
     fn folder_projection_bounds_utf8_and_drops_engineering_cards() {
         let text = format!("x{}", "я".repeat(1024 * 1024));
-        let projected = folder_text(json!({"text":text,"engineering_cards":[{"id":"unused"}]}), None).unwrap();
+        let projected = folder_text(
+            json!({"text":text,"engineering_cards":[{"id":"unused"}]}),
+            None,
+        )
+        .unwrap();
         let text = projected["text"].as_str().unwrap();
         assert_eq!(text.len(), 2 * 1024 * 1024 - 1);
         assert!(text.ends_with('я'));
@@ -264,19 +334,26 @@ mod tests {
     fn drawing_projection_keeps_late_text_and_reports_both_limits() {
         let late = format!("Контрольная надпись\n{}", "я".repeat(300_000));
         let prefix = "а".repeat(100_000);
-        let value = folder_text(json!({
-            "text": format!("{prefix}\n\n{late}"),
-            "engineering_cards": [{"text":prefix},{"text":late}],
-            "metadata":{"engineering_origin":{"reader":{"format":"dwg"},
-                "coverage":{"details":{"records_omitted_by_index_limit":17}}}}
-        }), None).unwrap();
+        let value = folder_text(
+            json!({
+                "text": format!("{prefix}\n\n{late}"),
+                "engineering_cards": [{"text":prefix},{"text":late}],
+                "metadata":{"engineering_origin":{"reader":{"format":"dwg"},
+                    "coverage":{"details":{"records_omitted_by_index_limit":17}}}}
+            }),
+            None,
+        )
+        .unwrap();
         let text = value["text"].as_str().unwrap();
         assert!(text.contains("Контрольная надпись"));
         assert!(text.len() <= 512 * 1024);
-        assert_eq!(value["engineering_coverage"], json!({
-            "records_read":2, "records_indexed":1, "records_omitted":17,
-            "reader_reported_gaps":false, "reader_stop":null, "text_truncated":true,
-        }));
+        assert_eq!(
+            value["engineering_coverage"],
+            json!({
+                "records_read":2, "records_indexed":1, "records_omitted":17,
+                "reader_reported_gaps":false, "reader_stop":null, "text_truncated":true,
+            })
+        );
         assert!(value.get("engineering_cards").is_none());
     }
 
@@ -292,5 +369,41 @@ mod tests {
         assert_eq!(value["engineering_coverage"]["reader_stop"], "time_limit");
         assert_eq!(value["engineering_coverage"]["records_indexed"], 1);
         assert!(value.get("metadata").is_none());
+    }
+
+    #[test]
+    fn large_rvt_keeps_late_properties_in_index_and_original() {
+        let filename = "model.rvt";
+        let boilerplate = "Сохранённые свойства объекта; прочитана часть файла.";
+        let early_property = "я".repeat(1048);
+        let mut cards: Vec<_> = (0..946).map(|id| {
+            json!({"text":format!("# {filename} — Уровень\nID: {id}\n{boilerplate}\nproperties / test: {early_property}")})
+        }).collect();
+        let late = format!(
+            "# {filename} — Марка\nID: 946\n{boilerplate}\nproperties / test: Клапан КР-350"
+        );
+        cards.push(json!({"text":late}));
+        let text = cards
+            .iter()
+            .map(|card| card["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert!(text.len() > 2 * 1024 * 1024);
+        assert!(!text[..text.floor_char_boundary(2 * 1024 * 1024)].contains("Клапан КР-350"));
+        let source = json!({"text":text,"engineering_cards":cards,
+            "metadata":{"engineering_origin":{"reader":{"format":"rvt"},"source":{"filename":filename}}}});
+
+        let index = folder_text(source.clone(), None).unwrap();
+        let text = index["text"].as_str().unwrap();
+        assert!(text.len() <= 2 * 1024 * 1024);
+        assert!(text.contains("ID: 946\nproperties / test: Клапан КР-350"));
+        assert_eq!(index["engineering_coverage"]["records_indexed"], 947);
+        assert_eq!(index["engineering_coverage"]["text_truncated"], false);
+
+        let original = folder_text(source, Some("Клапан КР-350")).unwrap();
+        let text = original["text"].as_str().unwrap();
+        assert!(text.starts_with(&late));
+        assert!(text.len() <= 2 * 1024 * 1024);
+        assert_eq!(original["engineering_coverage"]["text_truncated"], true);
     }
 }

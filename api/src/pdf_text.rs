@@ -421,7 +421,10 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
         file,
         length: metadata.len(),
     };
-    let light_read = matches!(options["kind"].as_str(), Some("source_preview" | "folder_text"));
+    let light_read = matches!(
+        options["kind"].as_str(),
+        Some("source_preview" | "folder_text")
+    );
     let parser_hash = if !light_read && crate::document_parser::enabled()? {
         Some(les_core::pdf_source::fingerprint(&mut input.file)?)
     } else {

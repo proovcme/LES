@@ -143,7 +143,13 @@ impl Store {
             && filters["doc_filter"].as_array().is_none_or(Vec::is_empty)
         {
             let literal = self
-                .literal_evidence(context, collection, &request, &filters, literal_limit.min(limit))
+                .literal_evidence(
+                    context,
+                    collection,
+                    &request,
+                    &filters,
+                    literal_limit.min(limit),
+                )
                 .await;
             match literal {
                 Ok(mut literal) => {
@@ -152,7 +158,10 @@ impl Store {
                     literal.truncate(limit);
                     points = literal;
                 }
-                Err(code) => eprintln!("{}", json!({"event":"index_literal_search_unavailable","code":code})),
+                Err(code) => eprintln!(
+                    "{}",
+                    json!({"event":"index_literal_search_unavailable","code":code})
+                ),
             }
         }
         let mut hierarchy_candidates = Vec::new();
@@ -198,7 +207,10 @@ impl Store {
         filters: &Value,
         limit: usize,
     ) -> Result<Vec<Value>> {
-        let query = request["text"].as_str().ok_or("INDEX_QUERY_INVALID")?.to_owned();
+        let query = request["text"]
+            .as_str()
+            .ok_or("INDEX_QUERY_INVALID")?
+            .to_owned();
         let database = context.database.clone();
         let datasets = filters["dataset_ids"].clone();
         let owner = collection.to_owned();
@@ -216,8 +228,12 @@ impl Store {
             .ok_or("INDEX_QUERY_INVALID")?
             .push(json!({"has_id": ids}));
         let rows = self
-            .read_owned(context, collection, "scroll",
-                        json!({"filter":filter,"limit":ids.len(),"with_payload":true,"with_vector":false}))
+            .read_owned(
+                context,
+                collection,
+                "scroll",
+                json!({"filter":filter,"limit":ids.len(),"with_payload":true,"with_vector":false}),
+            )
             .await?;
         let mut rows: HashMap<_, _> = rows["points"]
             .as_array()
@@ -229,7 +245,11 @@ impl Store {
         Ok(ids
             .iter()
             .filter_map(|id| rows.remove(&id.to_string()))
-            .filter(|point| point["payload"]["text"].as_str().is_some_and(|text| !text.is_empty()))
+            .filter(|point| {
+                point["payload"]["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            })
             .map(|mut point| {
                 point["score"] = json!(0.0);
                 point["retrieval_fusion"] = json!({"literal_phrase": true});
