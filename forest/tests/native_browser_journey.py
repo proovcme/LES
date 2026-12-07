@@ -31,7 +31,7 @@ def main():
         root = base / 'Документы'
         root.mkdir()
         original = root / 'Проверка давления.txt'
-        original.write_text('Давление 17 Па.', encoding='utf-8')
+        original.write_text('Адрес объекта: Тестовая улица, 12\nДавление 17 Па.', encoding='utf-8')
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -87,6 +87,8 @@ def main():
                     visible("document.querySelector('#table-body')?.textContent.includes('Проверка давления')")
                     evaluate("document.querySelector('#table-body tr[data-id]').click()")
                     visible("document.querySelector('#insp-name')?.textContent === 'Проверка давления.txt'")
+                    click('insp-project-read')
+                    visible("document.querySelector('#insp-project-result').textContent.includes('Тестовая улица, 12')")
                     original.write_text('Давление 29 Па.', encoding='utf-8')
                     evaluate("document.querySelector('#insp-ask-input').value='давление'")
                     click('insp-ask-submit')

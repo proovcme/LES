@@ -660,6 +660,8 @@ pub(super) fn rvt_classes(inventory: &Value) -> Result<BTreeMap<String, &'static
             "systems"
         } else if has(&["TableView"]) {
             "schedules"
+        } else if has(&["ProjectInfo", "ProjectInformation"]) {
+            "project_info"
         } else if has(&["DBView", "Viewport", "ScheduleInstanceBase"]) {
             "views"
         } else if has(&["Level"]) {
@@ -783,6 +785,9 @@ pub(super) fn rvt_object(
             "m_typeName",
             "m_sheetNumber",
             "m_mark",
+            "m_projectName",
+            "m_projectNumber",
+            "m_projectAddress",
         ],
     ));
     if *section == "levels" || matches!(class, "Room" | "RoomElem") {

@@ -23,6 +23,7 @@ use crate::semantic::{NeuralIndex, VectorIndex};
 
 pub type TextReader = fn(&Path) -> Result<String, ()>;
 pub type FormatReader = fn(&Path, FormatReadPurpose<'_>) -> Result<FormatText, ()>;
+pub type ProjectDataReader = fn(&Path) -> Result<serde_json::Value, String>;
 pub use model::{EngineeringCoverage, EngineeringStop};
 pub use api::SelectedOriginal;
 
@@ -46,6 +47,7 @@ pub struct DocumentReaders {
     pub rvt: Option<FormatReader>,
     pub ifc: Option<FormatReader>,
     pub legacy_word: Option<FormatReader>,
+    pub project_data: Option<ProjectDataReader>,
 }
 
 impl DocumentReaders {

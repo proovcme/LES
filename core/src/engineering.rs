@@ -283,6 +283,17 @@ fn project_cards(snapshot: &Value) -> Result<Vec<Value>> {
             if let Some(value) = object.get(key) { fields(value, key, &mut lines, 0)?; }
         }
         let mut card = json!({"model_locator":locator(snapshot,object),"relations_text":summary});
+        let project_data = crate::project_data::engineering_object(object);
+        if !crate::project_data::is_empty(&project_data) {
+            for entry in project_data["fields"].as_array().into_iter().flatten() {
+                if let Some(label) = entry["kind"].as_str().and_then(crate::project_data::field_label) {
+                    if let Some(value) = entry["value"].as_str() {
+                        lines.push(format!("{label}: {value}"));
+                    }
+                }
+            }
+            card["project_data"] = project_data;
+        }
         if origin["provider"] == "les" && origin["reader"]["format"] == "rvt" {
             if let Some(parameters) = object["saved_parameters"].as_array() {
                 for (i, line) in parameters.iter().filter_map(rvt_parameter_line).enumerate() {

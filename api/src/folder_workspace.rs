@@ -12,6 +12,21 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
+fn read_project_data(path: &Path) -> Result<serde_json::Value, String> {
+    let program = std::env::current_exe().map_err(|_| "DOCUMENT_WORKER_UNAVAILABLE")?;
+    let request = json!({
+        "schema":"les.worker-host.v1","program":program,"directory":program.parent(),
+        "args":["--serve-document-formats"],"context":"les.format-dispatch.v1","timeout_ms":120_000,
+        "input":{"schema":"les.document-convert.v1","path":path,"view":"tables","project_data":true}
+    });
+    let mut reply = les_core::run_native_documents(&request).map_err(str::to_owned)?;
+    if reply["result"]["status"] != "completed" {
+        return Err(reply["result"]["code"].as_str().or_else(|| reply["code"].as_str())
+            .unwrap_or("DOCUMENT_READ_FAILED").to_owned());
+    }
+    Ok(reply["result"]["value"].take())
+}
+
 pub(crate) fn read_document_text(
     path: &Path,
     purpose: les_forest::FormatReadPurpose<'_>,
@@ -103,6 +118,7 @@ pub fn routes(context: Arc<Context>) -> Router {
                         ifc: engineering("node_modules/web-ifc/web-ifc-node.wasm"),
                         legacy_word: cfg!(windows)
                             .then_some(read_document_text as les_forest::FormatReader),
+                        project_data: Some(read_project_data),
                     };
                     let workspace = les_forest::workspace_with_readers(
                         empty,

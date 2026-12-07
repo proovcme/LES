@@ -262,7 +262,7 @@ pub(super) fn chunks(request: &Value) -> Result<Value> {
         if !row.is_object() {
             return Err(INVALID);
         }
-        let text = if request["exact_rows"] == true {
+        let mut text = if request["exact_rows"] == true {
             ordered(field(row, "raw_row"))
                 .into_iter()
                 .filter(|(_, value)| present(value))
@@ -279,6 +279,12 @@ pub(super) fn chunks(request: &Value) -> Result<Value> {
             return Err(LIMIT);
         }
         let mut metadata = Map::new();
+        if let Some(kind) = row["project_table_kind"].as_str() {
+            if let Some(label) = crate::project_data::table_label(kind) {
+                text.insert_str(0, &format!("Таблица: {label}\n"));
+                metadata.insert("project_data".into(), json!({"table_types":[kind]}));
+            }
+        }
         for key in ["doc_type", "doc_title", "source_file", "section", "unit"] {
             metadata.insert(key.into(), json!(field(row, key)));
         }

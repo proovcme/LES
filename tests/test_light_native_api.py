@@ -984,6 +984,73 @@ def folder_pdfium(monkeypatch):
     monkeypatch.setenv('LES_NATIVE_PDFIUM', str(library))
 
 
+def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, gateway):
+    from docx import Document
+    from openpyxl import Workbook
+    from tests.pdf_fixtures import write_pdf
+
+    client, _, directory = gateway
+    root = directory / 'Project fixture'
+    root.mkdir()
+    pdf = write_pdf(root / 'drawings.pdf', [
+        b'BT /F1 11 Tf 20 270 Td (Project address: 12 Test Road) Tj 0 -18 Td (Sheet number: FP-02) Tj ET',
+        b'BT /F1 11 Tf 20 270 Td (Sheet title: Pump room section) Tj ET',
+    ])
+    word = Document()
+    word.add_paragraph('Адрес: абонентский адрес')
+    word.add_paragraph('Наименование объекта: Контрольная модель')
+    word.add_heading('Экспликация помещений', 2)
+    table = word.add_table(rows=2, cols=3)
+    for row, values in zip(table.rows, [('№ помещения', 'Наименование помещения', 'Площадь, м²'),
+                                        ('101', 'Тамбур', '12,5')]):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    word.save(root / 'rooms.docx')
+    book = Workbook()
+    book.remove(book.active)
+    specs = [
+        ('Состав проекта', ['Раздел', 'Шифр', 'Наименование'], ['АР', 'К-17', 'Архитектурные решения']),
+        ('Ведомость листов', ['Лист', 'Наименование'], ['ОВ-01', 'План вентиляции']),
+        ('Спецификация', ['Наименование', 'Количество', 'Ед. изм.'], ['Клапан', 0, 'шт.']),
+        ('Расчёт расхода', ['Помещение', 'Расчётный расход, м³/ч'], ['Тамбур', '=11+12']),
+    ]
+    for title, headers, values in specs:
+        sheet = book.create_sheet(title)
+        sheet.append(headers)
+        sheet.append(values)
+    book.save(root / 'register.xlsx')
+
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    ids = {file['name']:file['id'] for file in client.get(base + '/search').raise_for_status().json()['hits']}
+
+    def project(name):
+        return client.get(f'{base}/file/{ids[name]}/project-data').raise_for_status().json()
+
+    drawing = project(pdf.name)
+    assert drawing['source_sha256'] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+    assert [(field['kind'],field['value'],field['source']['page']) for field in drawing['fields']] == [
+        ('project_address','12 Test Road',1), ('sheet_number','FP-02',1),
+        ('sheet_title','Pump room section',2),
+    ]
+    rooms = project('rooms.docx')
+    assert [field['kind'] for field in rooms['fields']] == ['project_name']
+    assert rooms['tables'][0]['kind'] == 'room_schedule'
+    assert rooms['tables'][0]['rows'][0]['cells'] == ['101','Тамбур','12,5']
+    workbook = project('register.xlsx')
+    assert [table['kind'] for table in workbook['tables']] == [
+        'project_contents', 'sheet_register', 'specification', 'calculation_table',
+    ]
+    assert workbook['tables'][1]['rows'][0] == {
+        'source':{'sheet':'Ведомость листов','row':2}, 'cells':['ОВ-01','План вентиляции'],
+    }
+    assert workbook['tables'][2]['rows'][0]['cells'][1] == 0
+    assert workbook['tables'][3]['rows'][0]['cells'][1] == {'formula_cache':'missing'}
+    pdf.write_bytes(b'changed original')
+    assert client.get(f'{base}/file/{ids[pdf.name]}/project-data').status_code == 409
+
+
 def test_folder_search_reads_late_pdf_pages_with_no_qdrant(folder_pdfium, gateway):
     from tests.pdf_fixtures import write_pdf
 

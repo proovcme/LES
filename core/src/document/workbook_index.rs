@@ -65,6 +65,7 @@ pub(super) fn to_table(name: &str, mut rows: BTreeMap<u32, Vec<Value>>) -> Optio
                     .iter()
                     .any(|value| value.is_number() || value.is_boolean());
                 (crate::tables::has_column_labels(&labels)
+                    || crate::project_data::table_kind("", &labels).is_some()
                     || text_count >= 2 && text_count == populated.count() && typed_data)
                     .then_some(row)
             });

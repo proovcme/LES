@@ -127,6 +127,11 @@ pub(crate) fn prepare(request: &Value) -> Result<Value> {
             "doc_title":format!("{} / {name}",field(request,"stem")),"source_file":request["source_file"]});
         let mut normalized = normalize::rows(&config)?;
         let rows = normalized["rows"].as_array_mut().ok_or(INVALID)?;
+        if let Some(kind) = crate::project_data::table_kind(name, &unique) {
+            for row in rows.iter_mut() {
+                row["project_table_kind"] = json!(kind);
+            }
+        }
         if request["workbook"] == true {
             if let (Some(row), Some(values)) = (rows.first_mut(), sheet["header_values"].as_array())
             {

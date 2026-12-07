@@ -49,6 +49,7 @@ pub mod model_request;
 pub mod model_secrets;
 pub mod overview;
 pub mod pdf_source;
+pub mod project_data;
 mod process_guard;
 mod receipts;
 pub use receipts::execute as execution_receipt;

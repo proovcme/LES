@@ -1363,6 +1363,9 @@ async fn passages(
         if p["table_projection_warning"].is_string() {
             source["table_projection_warning"] = p["table_projection_warning"].clone();
         }
+        if p["project_data"].is_object() {
+            source["project_data"] = p["project_data"].clone();
+        }
         if p["model_locator"].is_object() {
             source["model_locator"] = p["model_locator"].clone();
             source["evidence_kind"] = json!("engineering_snapshot");

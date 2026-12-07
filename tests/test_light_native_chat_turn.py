@@ -128,17 +128,20 @@ original, request, output = map(Path, sys.argv[2:])
 options = json.loads(request.read_text())
 signature = '1' * 64
 if options['mode'] == 'inventory':
-    output.write_text(json.dumps({'schema_version': 2, 'schema_sha256': signature, 'classes': [{'name': 'Level'}]}))
+    output.write_text(json.dumps({'schema_version': 2, 'schema_sha256': signature,
+        'classes': [{'name': 'Level'}, {'name': 'ProjectInfo'}]}))
 else:
     with original.open('rb') as file:
         name = file.readline().decode().strip()
     row = {'class_name': 'Level', 'identity': {'element_id': 10}, 'root_fields': {'m_name': name}}
-    data = (json.dumps(row) + '\\n').encode()
+    info = {'class_name': 'ProjectInfo', 'identity': {'element_id': 20},
+            'root_fields': {'m_projectAddress': '12 Test Road'}}
+    data = ''.join(json.dumps(item) + '\\n' for item in (row, info)).encode()
     output.write_bytes(data)
     output.with_suffix('.summary.json').write_text(json.dumps({
         'schema_version': 2, 'schema_sha256': signature, 'output_bytes': len(data),
-        'record_count': 1, 'status': 'extracted_requires_review',
-        'pagination': {'offset': options['offset'], 'returned': 1, 'next_offset': None},
+        'record_count': 2, 'status': 'extracted_requires_review',
+        'pagination': {'offset': options['offset'], 'returned': 2, 'next_offset': None},
     }))
 """.lstrip(), encoding='utf-8')
     reader.chmod(0o755)
@@ -164,6 +167,10 @@ else:
     client.post(base + '/switch-root', json={'path': str(root)}).raise_for_status()
     wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
     hit = client.get(base + '/search', params={'q':'КОНТРОЛЬ'}).raise_for_status().json()['hits'][0]
+    project = client.get(base + f'/file/{hit["id"]}/project-data').raise_for_status().json()
+    assert project['fields'][0]['kind'] == 'project_address'
+    assert project['fields'][0]['value'] == '12 Test Road'
+    assert project['fields'][0]['source']['native_id'] == '20'
     raw = client.get(base + f'/file/{hit["id"]}/raw?attachment=true')
     assert raw.status_code == 413
     receipt = client.post(base + f'/chat-source/{hit["id"]}').raise_for_status().json()

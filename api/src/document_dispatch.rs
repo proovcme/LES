@@ -160,6 +160,12 @@ pub fn serve() -> Result<(), &'static str> {
             Some(bytes) => crate::document_media::read(input, bytes),
             None => external(input),
         })?;
+        if input["project_data"] == true {
+            let mut result = les_core::project_data::extract(&value);
+            result["source_sha256"] = value["source_sha256"].clone();
+            result["reader_coverage"] = value["metadata"]["engineering_origin"]["coverage"].clone();
+            return Ok(result);
+        }
         if input["folder_dwg_search"] == true && value["engineering_coverage"].is_object() {
             return Ok(value);
         }

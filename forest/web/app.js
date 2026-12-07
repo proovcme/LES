@@ -364,6 +364,11 @@ function renderInspector(detail) {
   els.inspName.textContent = f.name;
   els.inspPath.textContent = f.rel_path === f.name ? '' : f.rel_path;
   els.inspOpen.textContent = engineering ? 'Открыть оригинал' : 'Открыть';
+  document.getElementById('insp-project').classList.toggle('hidden',
+    !embedded || !['dwg', 'rvt', 'ifc', 'pdf', 'doc', 'docx', 'xlsx', 'xlsm', 'xls', 'csv', 'md', 'txt'].includes(f.ext));
+  document.getElementById('insp-project-read').disabled = false;
+  document.getElementById('insp-project-status').textContent = '';
+  document.getElementById('insp-project-result').replaceChildren();
 
   const statusLabels = {
     indexed: 'Текст в индексе',
@@ -708,6 +713,70 @@ async function openSelected(action) {
 }
 els.inspReveal.addEventListener('click', () => openSelected('reveal'));
 els.inspOpen.addEventListener('click', () => openSelected('open'));
+
+function projectLocation(source = {}) {
+  const place = [
+    source.page && `стр. ${source.page}`,
+    source.sheet && `лист «${source.sheet}»`,
+    source.row && `строка ${source.row}`,
+    source.handle && `DWG ${source.handle}`,
+    source.element_id && `ElementId ${source.element_id}`,
+    !source.row && source.line && `строка текста ${source.line}`,
+  ].filter(Boolean).join(' · ');
+  return place ? ` <small class="muted">${escapeHtml(place)}</small>` : '';
+}
+
+function renderProjectData(data) {
+  const titles = {
+    project_contents: 'Состав проекта',
+    sheet_register: 'Ведомость листов',
+    room_schedule: 'Экспликация помещений',
+    specification: 'Спецификация',
+    calculation_table: 'Расчётная таблица',
+  };
+  const fields = data.fields.map((field) =>
+    `<li><strong>${escapeHtml(field.label)}</strong> · ${escapeHtml(String(field.value))}${projectLocation(field.source)}</li>`);
+  const tables = data.tables.map((table) => {
+    const rows = table.rows.map((row) => {
+      const cells = row.cells.flatMap((cell, index) => {
+        if (cell === null) return [];
+        const value = cell?.formula_cache === 'missing' ? 'Формула без сохранённого значения' : String(cell);
+        const column = table.columns[index] || `Колонка ${index + 1}`;
+        return `<strong>${escapeHtml(column)}</strong> · ${escapeHtml(value)}`;
+      });
+      return `<li>${cells.join(' · ') || 'Пустая строка'}${projectLocation(row.source)}</li>`;
+    });
+    const title = table.title || titles[table.kind] || 'Таблица';
+    return `<details class="ask-details"><summary>${escapeHtml(title)}${projectLocation(table.source)} (${rows.length})</summary><ul>${rows.join('')}</ul></details>`;
+  });
+  return (fields.length ? `<ul>${fields.join('')}</ul>` : '') + tables.join('');
+}
+
+document.getElementById('insp-project-read').addEventListener('click', async (event) => {
+  const file = state.selectedFile;
+  if (!file) return;
+  const button = event.currentTarget;
+  const status = document.getElementById('insp-project-status');
+  const result = document.getElementById('insp-project-result');
+  button.disabled = true;
+  status.textContent = 'Читаю проектные данные из оригинала…';
+  result.replaceChildren();
+  try {
+    const response = await fetch(`api/file/${file.id}/project-data`);
+    if (!response.ok) throw new Error(await response.text() || 'Не удалось прочитать оригинал.');
+    const data = await response.json();
+    if (state.selectedFile !== file) return;
+    result.innerHTML = renderProjectData(data);
+    status.textContent = result.hasChildNodes()
+      ? 'Показаны данные из прочитанной части оригинала.'
+      : 'В прочитанной части оригинала не найдено явно подписанных проектных данных.';
+    if (data.projection_truncated) status.textContent += ' Достигнут предел данных карточки.';
+  } catch (error) {
+    if (state.selectedFile === file) status.textContent = error.message || 'Не удалось прочитать оригинал.';
+  } finally {
+    if (state.selectedFile === file) button.disabled = false;
+  }
+});
 if (els.inspAiSummary) {
   els.inspAiSummary.addEventListener('click', async () => {
     const id = state.selectedId;
