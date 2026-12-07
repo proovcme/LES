@@ -31,6 +31,8 @@ pub struct FileRecord {
     pub species: String,
     pub size: u64,
     pub mtime: i64,
+    #[serde(skip)]
+    pub mtime_ns: u32,
     pub hash: Option<String>,
     pub dup_group: Option<String>,
     pub dup_count: u32,

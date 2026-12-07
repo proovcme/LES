@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 
 import httpx
 import pytest
@@ -81,8 +82,11 @@ def native_turn(tmp_path, request):
             archive.extractall(installed)
     client=httpx.Client(base_url=f'http://127.0.0.1:{port}',timeout=20,trust_env=False)
     storage = embeddings = None
-    def start():
-        p=subprocess.Popen([program,'--listen',f'127.0.0.1:{port}','--state',str(state),'--database',str(database)],env=env,cwd=tmp_path,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));children.append(p)
+    def start(frontend=None):
+        args = [program, '--listen', f'127.0.0.1:{port}', '--state', str(state), '--database', str(database)]
+        if frontend:
+            args.extend(['--frontend-assets', str(frontend)])
+        p=subprocess.Popen(args,env=env,cwd=tmp_path,stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));children.append(p)
         wait_for(lambda:client.get('/api/profiles').status_code==200, timeout=30);return p
     try:
         if rag:
@@ -106,6 +110,92 @@ def native_turn(tmp_path, request):
         if storage: storage.stop()
         if embeddings: embeddings.close()
         log.close();model.shutdown();model.server_close();thread.join(timeout=5)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Uses a synthetic executable reader with a POSIX shebang')
+@pytest.mark.parametrize('native_turn', ['public'], indirect=True)
+def test_folder_rvt_attaches_by_reference_and_checks_edition(native_turn, tmp_path):
+    turn = native_turn
+    readers = tmp_path / 'reader-kit'
+    readers.mkdir()
+    reader = readers / 'ifccs-rvt-metadata'
+    reader.write_text(f'#!{sys.executable} -E\n' + """
+import json
+import sys
+from pathlib import Path
+
+original, request, output = map(Path, sys.argv[2:])
+options = json.loads(request.read_text())
+signature = '1' * 64
+if options['mode'] == 'inventory':
+    output.write_text(json.dumps({'schema_version': 2, 'schema_sha256': signature, 'classes': [{'name': 'Level'}]}))
+else:
+    with original.open('rb') as file:
+        name = file.readline().decode().strip()
+    row = {'class_name': 'Level', 'identity': {'element_id': 10}, 'root_fields': {'m_name': name}}
+    data = (json.dumps(row) + '\\n').encode()
+    output.write_bytes(data)
+    output.with_suffix('.summary.json').write_text(json.dumps({
+        'schema_version': 2, 'schema_sha256': signature, 'output_bytes': len(data),
+        'record_count': 1, 'status': 'extracted_requires_review',
+        'pagination': {'offset': options['offset'], 'returned': 1, 'next_offset': None},
+    }))
+""".lstrip(), encoding='utf-8')
+    reader.chmod(0o755)
+    (readers / 'reader-receipt.json').write_text(json.dumps({
+        'schema': 'les.engineering-reader-assets.v1',
+        'files': {reader.name: hashlib.sha256(reader.read_bytes()).hexdigest()},
+    }), encoding='utf-8')
+    turn.children[-1].terminate()
+    turn.children[-1].wait(timeout=10)
+    turn.env.update(LES_ENGINEERING_READERS=str(readers), LES_FOLDERS_ONLY='1', LES_STATE_ROOT=str(turn.state))
+    chrome = os.getenv('LES_TEST_FOLDER_CHROME')
+    frontend = Path(__file__).resolve().parents[1] / 'desktop/light/frontend/dist'
+    turn.start(frontend if chrome else None)
+
+    root = tmp_path / 'originals'
+    root.mkdir()
+    original = root / 'Fixture.rvt'
+    with original.open('wb') as file:
+        file.write('Уровень КОНТРОЛЬ 73\n'.encode())
+        file.truncate(51 * 1024 * 1024)
+    client = turn.client
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path': str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    hit = client.get(base + '/search', params={'q':'КОНТРОЛЬ'}).raise_for_status().json()['hits'][0]
+    raw = client.get(base + f'/file/{hit["id"]}/raw?attachment=true')
+    assert raw.status_code == 413
+    receipt = client.post(base + f'/chat-source/{hit["id"]}').raise_for_status().json()
+    assert receipt['name'] == original.name
+    store = turn.state / 'storage/chat_attachments'
+    card = json.loads((store / f'{receipt["attachment_id"]}.json').read_text())
+    assert (store / card['stored_name']).stat().st_size < 4096
+
+    if chrome:
+        from forest.tests.browser_journey import with_browser
+
+        def journey(command, evaluate, click):
+            command('Page.navigate', url=str(client.base_url.join('/folders/')))
+            wait_for(lambda: evaluate("document.querySelector('#table-body tr[data-id]')?.textContent.includes('Fixture.rvt')"))
+            evaluate("document.querySelector('#table-body tr[data-id]').click()")
+            wait_for(lambda: evaluate("document.querySelector('#insp-name')?.textContent === 'Fixture.rvt'"))
+            click('insp-ask-chat')
+            wait_for(lambda: evaluate("document.querySelector('.attachment')?.textContent.includes('Fixture.rvt')"))
+            assert evaluate("location.pathname === '/app/'")
+
+        with_browser(chrome, tmp_path, journey)
+
+    question = {'question': 'Что указано про уровень КОНТРОЛЬ?', 'attachment_id': receipt['attachment_id']}
+    client.post('/api/chat', json=question).raise_for_status()
+    assert 'Уровень КОНТРОЛЬ 73' in json.dumps(turn.seen[-1]['messages'], ensure_ascii=False)
+    assert str(root) not in json.dumps(turn.seen[-1]['messages'], ensure_ascii=False)
+    sent = len(turn.seen)
+    with original.open('r+b') as file:
+        file.write('Уровень КОНТРОЛЬ 74\n'.encode())
+    rejected = client.post('/api/chat', json=question)
+    assert rejected.status_code == 409 and rejected.json()['code'] == 'FOLDER_SOURCE_CHANGED', rejected.text
+    assert len(turn.seen) == sent
 
 def test_json_and_stream_share_native_turn_and_repeated_key_never_calls_model(native_turn):
     t=native_turn;request={'question':'Привет 日本語','session_id':'fixture-turn'};headers={**HEADERS,'Idempotency-Key':'once'}

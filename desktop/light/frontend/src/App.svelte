@@ -67,8 +67,13 @@
             sessionStorage.removeItem('les.folder.attachment');
             if (selected !== localFile || !/^\d+$/.test(localFile)) throw new Error('Некорректный номер файла.');
             const base = '/folders/api/file/' + localFile;
-            const detail = await request<{file:{name:string}}>(base);
+            const detail = await request<{file:{name:string; ext:string}}>(base);
+            if (['dwg', 'rvt', 'ifc'].includes(detail.file.ext)) {
+              await workspace.attachFolderSource(localFile);
+              return;
+            }
             const response = await fetch(base + '/raw?attachment=true');
+            if (response.status === 409) throw new Error('Папка или оригинал изменились. Обновите каталог и выберите файл снова.');
             if (response.status === 413) throw new Error('Файл больше 50 МБ. Для него доступен поиск цитат в папке.');
             if (!response.ok) throw new Error('Оригинал файла недоступен.');
             await workspace.attach(new File([await response.blob()], detail.file.name));

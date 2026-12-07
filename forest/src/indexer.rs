@@ -259,12 +259,12 @@ pub fn run_full_index(
             .unwrap_or_default();
         let species = classify_species(&ext).to_string();
         let size = meta.len();
-        let mtime = meta
+        let modified = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let mtime = modified.as_secs() as i64;
 
         let age_days = ((now_ts - mtime).max(0) as f64) / 86400.0;
         let freshness = (1.0 / (1.0 + age_days / 180.0)).clamp(0.08, 1.0);
@@ -301,6 +301,7 @@ pub fn run_full_index(
             species,
             size,
             mtime,
+            mtime_ns: modified.subsec_nanos(),
             hash: None,
             dup_group: None,
             dup_count: 1,

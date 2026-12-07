@@ -128,10 +128,15 @@ fn xlsx(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
             if !capture && row > limit {
                 continue;
             }
-            if cell.formula.is_some() && matches!(cell.value, DataRef::Empty) {
+            let missing = cell.formula.is_some() && matches!(cell.value, DataRef::Empty);
+            if missing {
                 missing_formula_cache += 1;
             }
-            let text = scalar(&cell.value)?;
+            let text = if missing {
+                crate::tables::FORMULA_CACHE_MISSING.to_owned()
+            } else {
+                scalar(&cell.value)?
+            };
             retained += text.len();
             if retained > MAX_TEXT {
                 return Err(LIMIT);
@@ -145,7 +150,11 @@ fn xlsx(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
                 }
                 let values = typed_rows.entry(row).or_default();
                 values.resize(values.len().max(col as usize + 1), Value::Null);
-                values[col as usize] = typed(&cell.value)?;
+                values[col as usize] = if missing {
+                    json!({"formula_cache":"missing"})
+                } else {
+                    typed(&cell.value)?
+                };
             }
             let values = rows.entry(row).or_default();
             values.resize(values.len().max(col as usize + 1), String::new());

@@ -58,7 +58,8 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
             text_status TEXT NOT NULL DEFAULT 'pending',
             text_len INTEGER NOT NULL DEFAULT 0,
             snippet_preview TEXT NOT NULL DEFAULT '',
-            engineering_coverage TEXT
+            engineering_coverage TEXT,
+            mtime_ns INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE INDEX IF NOT EXISTS idx_files_species ON files(species);
@@ -102,6 +103,7 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
     let _ = conn.execute("ALTER TABLE files ADD COLUMN version_group TEXT", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN version_count INTEGER NOT NULL DEFAULT 1", []);
     let _ = conn.execute("ALTER TABLE files ADD COLUMN is_latest_version INTEGER NOT NULL DEFAULT 1", []);
+    let _ = conn.execute("ALTER TABLE files ADD COLUMN mtime_ns INTEGER NOT NULL DEFAULT 0", []);
     let has_coverage = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'engineering_coverage')",
         [],
@@ -124,7 +126,6 @@ pub fn replace_scan(
     tx.execute("DELETE FROM files_fts", [])?;
     tx.execute("DELETE FROM groves", [])?;
     tx.execute("DELETE FROM semantic_groves", [])?;
-    tx.execute("DELETE FROM sqlite_sequence WHERE name='files'", [])?;
     let mut ids = Vec::with_capacity(files.len());
     {
         let mut stmt_file = tx.prepare(
@@ -132,8 +133,8 @@ pub fn replace_scan(
                 path, rel_path, name, dir_rel, grove, ext, species, size, mtime,
                 hash, dup_group, dup_count, version_group, version_count, is_latest_version,
                 x, z, sx, sz, height, freshness,
-                text_status, text_len, snippet_preview
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                text_status, text_len, snippet_preview, mtime_ns
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         )?;
         let mut stmt_fts = tx.prepare(
             "INSERT INTO files_fts (rowid, name, rel_path, grove, content)
@@ -166,6 +167,7 @@ pub fn replace_scan(
                 f.text_status,
                 f.text_len as i64,
                 f.snippet_preview,
+                f.mtime_ns,
             ])?;
             let rowid = tx.last_insert_rowid();
             ids.push(rowid);
@@ -794,7 +796,7 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
     let mut stmt = conn.prepare(
         "SELECT id, path, rel_path, name, dir_rel, grove, ext, species, size, mtime,
                 hash, dup_group, dup_count, version_group, version_count, is_latest_version,
-                x, z, sx, sz, height, freshness, text_status, text_len, snippet_preview
+                x, z, sx, sz, height, freshness, text_status, text_len, snippet_preview, mtime_ns
          FROM files WHERE id = ?1",
     )?;
     let mut rows = stmt.query_map(params![id], |r| {
@@ -824,6 +826,7 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
             text_status: r.get(22)?,
             text_len: r.get::<_, i64>(23)? as usize,
             snippet_preview: r.get(24)?,
+            mtime_ns: r.get(25)?,
         })
     })?;
 
@@ -922,9 +925,11 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
     }))
 }
 
-pub fn load_file_path(conn: &Connection, id: i64) -> Result<Option<(String, String)>> {
-    let mut stmt = conn.prepare("SELECT path, ext FROM files WHERE id = ?1")?;
-    let mut rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+pub fn load_file_path(conn: &Connection, id: i64) -> Result<Option<(String, String, (u64, i64, u32))>> {
+    let mut stmt = conn.prepare("SELECT path, ext, size, mtime, mtime_ns FROM files WHERE id = ?1")?;
+    let mut rows = stmt.query_map(params![id], |r| {
+        Ok((r.get(0)?, r.get(1)?, (r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?)))
+    })?;
     rows.next().transpose()
 }
 

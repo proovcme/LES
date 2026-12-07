@@ -24,6 +24,7 @@ use crate::semantic::{NeuralIndex, VectorIndex};
 pub type TextReader = fn(&Path) -> Result<String, ()>;
 pub type FormatReader = fn(&Path, FormatReadPurpose<'_>) -> Result<FormatText, ()>;
 pub use model::{EngineeringCoverage, EngineeringStop};
+pub use api::SelectedOriginal;
 
 #[derive(Clone, Copy)]
 pub enum FormatReadPurpose<'a> {
@@ -84,6 +85,34 @@ pub fn router_with_readers(
     native: bool,
     readers: DocumentReaders,
 ) -> Result<axum::Router, Box<dyn std::error::Error + Send + Sync>> {
+    workspace_with_readers(root, db_path, les_url, les_db, semantic_auto, native, readers)
+        .map(|workspace| workspace.router())
+}
+
+pub struct Workspace(Arc<AppState>);
+
+impl Workspace {
+    pub fn router(&self) -> axum::Router {
+        api::build_router(self.0.clone())
+    }
+
+    pub async fn select_original(&self, id: i64) -> Result<SelectedOriginal, axum::http::StatusCode> {
+        let state = self.0.clone();
+        tokio::task::spawn_blocking(move || api::select_original(&state, id))
+            .await
+            .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?
+    }
+}
+
+pub fn workspace_with_readers(
+    root: PathBuf,
+    db_path: PathBuf,
+    les_url: Option<String>,
+    les_db: Option<PathBuf>,
+    semantic_auto: bool,
+    native: bool,
+    readers: DocumentReaders,
+) -> Result<Workspace, Box<dyn std::error::Error + Send + Sync>> {
     let root = root.canonicalize()?;
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -162,5 +191,5 @@ pub fn router_with_readers(
     });
 
     api::spawn_reindex(&state, root.clone());
-    Ok(api::build_router(state))
+    Ok(Workspace(state))
 }

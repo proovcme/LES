@@ -111,6 +111,8 @@ class ForestTests(unittest.TestCase):
         self.src.write_text("x" * 7400 + "\nВысота опоры 29 метров.")
         reply = self.server.request("/api/file/1/ask", {"question": "высота опоры"})
         self.assertEqual(reply["read_mode"], "direct_original")
+        self.assertTrue(reply["source_changed"])
+        self.server.request("/api/file/1/open", {}, expected=409)
         self.assertTrue(reply["partial"])
         self.assertTrue(any("29 метров" in hit["text"] for hit in reply["citations"]))
         missing = self.server.request("/api/file/1/ask", {"question": "вентилятор"})
@@ -118,6 +120,19 @@ class ForestTests(unittest.TestCase):
         self.assertIn("совпадений", missing["coverage_note"])
         self.src.unlink()
         self.server.request("/api/file/1/ask", {"question":"высота"}, expected=403)
+
+    def test_file_id_is_never_rebound_after_root_switch(self):
+        old = self.server.request("/api/search")["hits"][0]["id"]
+        self.assertFalse(self.server.request(f"/api/file/{old}/ask", {"question": "before"})["source_changed"])
+        next_root = self.base / "other"
+        next_root.mkdir()
+        (next_root / self.src.name).write_text("different original")
+        self.server.request("/api/switch-root", {"path":str(next_root)}, 202)
+        self.server.root = next_root
+        self.server.wait_ready()
+        self.assertNotEqual(self.server.request("/api/search")["hits"][0]["id"], old)
+        self.server.request(f"/api/file/{old}/raw", expected=404)
+        self.server.request(f"/api/file/{old}/ask", {"question":"before"}, expected=404)
 
     def test_scoped_search_checks_files_beyond_first_page(self):
         for sub in ('older', 'newer'):

@@ -11,6 +11,7 @@ use std::{
 };
 pub(crate) use upload::scratch;
 pub(crate) use upload::Temporary;
+pub(crate) use folder::save_folder_source;
 pub use upload::{handle_public, public_path};
 pub const PRIVATE: &str = "/api/light/internal-attachments";
 pub fn handles(path: &str) -> bool {
@@ -145,7 +146,7 @@ async fn prepare_asset(
     }
     Ok(result)
 }
-pub async fn bound(context: Arc<Context>, ident: String, owner: Option<String>) -> Result<Value> {
+pub async fn bound(context: Arc<Context>, ident: String, owner: Option<String>, question: String) -> Result<Value> {
     let policy = policy(&context).await?;
     let root = policy.root.clone();
     let id = ident.clone();
@@ -170,6 +171,16 @@ pub async fn bound(context: Arc<Context>, ident: String, owner: Option<String>) 
     .await
     .map_err(|_| "ATTACHMENT_QUEUE_TIMEOUT")?
     .map_err(|_| "ATTACHMENT_QUEUE_TIMEOUT")?;
+    if asset.metadata["upload_response"]["kind"] == "folder_source" {
+        return tokio::task::spawn_blocking(move || {
+            let source: les_forest::SelectedOriginal = serde_json::from_reader(asset.file)
+                .map_err(|_| "ATTACHMENT_READ_FAILED")?;
+            let mut result = source.read(crate::folder_workspace::read_document_text, &question)?;
+            result["attachment_id"] = json!(ident);
+            result["kind"] = json!("folder_source");
+            Ok(result)
+        }).await.map_err(|_| "ATTACHMENT_READ_FAILED".to_owned())?;
+    }
     let input = if image {
         json!({"schema":"les.chat-attachments.v1","action":"resolve_image","root":policy.root,"attachment_id":ident,"max_age_sec":age,"upload_owner":owner})
     } else {

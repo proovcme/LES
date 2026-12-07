@@ -405,7 +405,10 @@ impl Tools {
                 &les_core::sha256_hex(call.to_string().as_bytes())[..24]
             );
             let request = json!({"call_id":call_id,"tool_name":name,"arguments":args,"allowed_dataset_ids":scope,"actor_id":actor,"actor_role":"user",
-            "approval_receipt_id":null,"idempotency_key":call_id,"shadow":false,"allowed_attachment_ids":turn.request["attachment_id"].as_str().map(|id|vec![id]).unwrap_or_default()});
+            "approval_receipt_id":null,"idempotency_key":call_id,"shadow":false,
+            "allowed_attachment_ids":turn.request["attachment_id"].as_str()
+                .filter(|_| turn.attachment["kind"] != "folder_source")
+                .map(|id|vec![id]).unwrap_or_default()});
             let handle = self.handle;
             let admission = json!({"schema":"les.tool-execution.v1","action":"begin","handle":handle,"request":request,"contract":contract,
             "admission":{"remaining_seconds":super::budget::remaining(deadline)?.as_secs_f64(),"resolved_dataset_ids":resolved,"local_state_allowed":(name=="agent_workspace"&&turn.session["registered"]==true)||(name=="table_document"&&self.table.is_some())||(name=="document_review"&&self.review.is_some())}});

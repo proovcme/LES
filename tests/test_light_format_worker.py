@@ -43,7 +43,10 @@ for line in sys.stdin:
         sys.stdout.buffer.write(b'x'*(33*1024*1024));sys.stdout.buffer.flush();continue
     if action=='descendant':
         child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)'])
-        Path(data['marker']).write_text(str(child.pid))
+        marker=Path(data['marker'])
+        pending=marker.with_suffix('.tmp')
+        pending.write_text(str(child.pid))
+        pending.replace(marker)
         time.sleep(120)
     if action=='hang':time.sleep(120)
     print(json.dumps({'request_id':envelope['request_id'],'result':{'pid':os.getpid(),'value':data}},ensure_ascii=False),flush=True)

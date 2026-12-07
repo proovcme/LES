@@ -90,7 +90,7 @@ pub(super) fn rows(request: &Value) -> Result<Value> {
             if target == "skip" || !norm.contains_key(target) || reserved.contains(&target) {
                 continue;
             }
-            let Some(value) = raw.get(column).filter(|v| !v.is_null()) else {
+            let Some(value) = raw.get(column).filter(|v| !v.is_null() && !super::formula_cache_missing(v)) else {
                 continue;
             };
             norm.insert(

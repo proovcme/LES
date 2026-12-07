@@ -230,6 +230,23 @@ export class Workspace {
     finally { this.uploading = false; this.indexingUpload = false; }
   }
 
+  async attachFolderSource(id: string): Promise<void> {
+    if (this.uploading || this.busy || this.closing || !this.session) return;
+    const sessionId = this.session.session_id;
+    this.uploading = true;
+    this.error = '';
+    try {
+      const source = await request<Attachment>(`/folders/api/chat-source/${encodeURIComponent(id)}`, {
+        method: 'POST', signal: AbortSignal.timeout(180000),
+      });
+      if (!this.alive || this.session?.session_id !== sessionId || this.attachment) return;
+      this.attachment = { attachment_id: source.attachment_id, name: source.name };
+      await this.persist();
+    } catch (error) {
+      if (this.alive && this.session?.session_id === sessionId) this.error = errorMessage(error);
+    } finally { this.uploading = false; }
+  }
+
   private restoreIndexWatch(): void {
     try {
       const receipt = JSON.parse(localStorage.getItem(INDEX_RECEIPT) || 'null');

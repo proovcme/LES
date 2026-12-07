@@ -338,6 +338,7 @@ function renderTable(hits) {
 async function selectFile(id) {
   state.selectedId = id;
   state.selectedFile = null;
+  document.getElementById('insp-action-status').hidden = true;
   document.getElementById('insp-ask-result').replaceChildren();
   thicket.setSelected(id);
   fpv.setSelected(id);
@@ -686,12 +687,27 @@ els.inspClose.addEventListener('click', () => {
   if (state.mode === 'fpv') requestAnimationFrame(() => fpv.resize());
 });
 
-els.inspReveal.addEventListener('click', () => {
-  if (state.selectedId) fetch(`api/file/${state.selectedId}/reveal`, { method: 'POST' });
-});
-els.inspOpen.addEventListener('click', () => {
-  if (state.selectedId) fetch(`api/file/${state.selectedId}/open`, { method: 'POST' });
-});
+async function openSelected(action) {
+  const file = state.selectedFile;
+  if (!file) return;
+  const status = document.getElementById('insp-action-status');
+  try {
+    const response = await fetch(`api/file/${file.id}/${action}`, { method: 'POST' });
+    if (state.selectedFile !== file) return;
+    status.textContent = response.status === 409
+      ? 'Папка или оригинал изменились. Обновите каталог и выберите файл снова.'
+      : response.ok
+        ? 'Команда передана приложению на компьютере, где запущен Лес.'
+        : 'Оригинал недоступен. Обновите поиск и проверьте файл.';
+    status.hidden = false;
+  } catch (_) {
+    if (state.selectedFile !== file) return;
+    status.textContent = 'Не удалось связаться с Лесом.';
+    status.hidden = false;
+  }
+}
+els.inspReveal.addEventListener('click', () => openSelected('reveal'));
+els.inspOpen.addEventListener('click', () => openSelected('open'));
 if (els.inspAiSummary) {
   els.inspAiSummary.addEventListener('click', async () => {
     const id = state.selectedId;
@@ -1494,6 +1510,9 @@ if (inspAskForm && inspAskInput && inspAskResult && inspAskSubmit) {
       const data = await res.json();
       if (state.selectedId !== id) return;
       const parts = [];
+      if (data.source_changed) {
+        parts.push('<p class="ask-coverage">Оригинал изменился после обхода. Цитаты из текущей версии.</p>');
+      }
       if (data.answer) {
         parts.push(`<div class="ask-answer">${escapeHtml(data.answer)}</div>`);
       } else if (!embedded) {

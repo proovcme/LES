@@ -242,6 +242,93 @@ fn verify_inside_root(root: &Path, candidate: &Path) -> Option<PathBuf> {
     }
 }
 
+fn catalog_file(state: &AppState, id: i64, match_revision: bool) -> Result<(PathBuf, String), StatusCode> {
+    let (root, conn) = current_catalog(state)?;
+    let (path, ext, indexed_stamp) = db::load_file_path(&conn, id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let path = verify_inside_root(&root, Path::new(&path)).ok_or(StatusCode::FORBIDDEN)?;
+    if match_revision && source_stamp(&path).ok() != Some(indexed_stamp) {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok((path, ext))
+}
+
+fn source_stamp(path: &Path) -> std::io::Result<(u64, i64, u32)> {
+    let meta = std::fs::metadata(path)?;
+    let modified = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    Ok((meta.len(), modified.as_secs() as i64, modified.subsec_nanos()))
+}
+
+#[derive(serde::Serialize, Deserialize)]
+pub struct SelectedOriginal {
+    root: PathBuf,
+    path: PathBuf,
+    ext: String,
+    pub name: String,
+    pub sha256: String,
+}
+
+pub fn select_original(state: &AppState, id: i64) -> Result<SelectedOriginal, StatusCode> {
+    let (root, path, file) = {
+        let (root, conn) = current_catalog(state)?;
+        let file = db::load_file_detail(&conn, id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)?.file;
+        if !matches!(file.ext.as_str(), "dwg" | "rvt" | "ifc") || state.readers.engineering(&file.ext).is_none() {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let path = verify_inside_root(&root, Path::new(&file.path)).ok_or(StatusCode::FORBIDDEN)?;
+        (root.clone(), path, file)
+    };
+    let expected = (file.size, file.mtime, file.mtime_ns);
+    if source_stamp(&path).ok() != Some(expected) {
+        return Err(StatusCode::CONFLICT);
+    }
+    let sha256 = indexer::sha256_file(&path).ok_or(StatusCode::NOT_FOUND)?;
+    if source_stamp(&path).ok() != Some(expected) || file.hash.as_ref().is_some_and(|hash| hash != &sha256) {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(SelectedOriginal { root, path, ext: file.ext, name: file.name, sha256 })
+}
+
+impl SelectedOriginal {
+    pub fn read(&self, reader: crate::FormatReader, question: &str) -> Result<serde_json::Value, &'static str> {
+        let path = verify_inside_root(&self.root, &self.path).filter(|path| path == &self.path)
+            .ok_or("ATTACHMENT_NOT_FOUND")?;
+        if indexer::sha256_file(&path).as_ref() != Some(&self.sha256) {
+            return Err("FOLDER_SOURCE_CHANGED");
+        }
+        let mut readers = crate::DocumentReaders::default();
+        match self.ext.as_str() {
+            "dwg" => readers.dwg = Some(reader),
+            "rvt" => readers.rvt = Some(reader),
+            "ifc" => readers.ifc = Some(reader),
+            _ => return Err("ATTACHMENT_FORMAT_UNSUPPORTED"),
+        }
+        let extracted = indexer::extract_original_text(0, &path, &self.ext, readers, question);
+        if indexer::sha256_file(&path).as_ref() != Some(&self.sha256) {
+            return Err("FOLDER_SOURCE_CHANGED");
+        }
+        if extracted.content.trim().is_empty() {
+            return Err("ATTACHMENT_READ_FAILED");
+        }
+        let citations = build_ask_passages(&extracted.content, question, true);
+        let mut text = format!("Оригинал: {}. Ниже выдержки из прочитанной части; охват модели может быть неполным.", self.name);
+        if let Some(excerpt) = extracted.engineering_excerpt {
+            text.push_str("\nСохранённая запись: ");
+            text.push_str(&serde_json::to_string(&excerpt).map_err(|_| "ATTACHMENT_READ_FAILED")?);
+        }
+        for citation in citations {
+            text.push_str(&format!("\n{} извлечённого текста:\n{}", citation.locator, citation.text));
+        }
+        if !text.contains('\n') {
+            text.push_str("\nПо вопросу в прочитанной части совпадений нет.");
+        }
+        Ok(serde_json::json!({"text":text,"name":self.name,"source_sha256":self.sha256,"truncated":true,"media_type":"document"}))
+    }
+}
+
 fn mime_for_ext(ext: &str) -> &'static str {
     match ext {
         "png" => "image/png",
@@ -266,16 +353,9 @@ async fn api_file_raw(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
-    let pair = {
-        let conn = state.db.lock().unwrap();
-        db::load_file_path(&conn, id).ok().flatten()
-    };
-    let Some((path_str, ext)) = pair else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let cur_root = state.root.read().unwrap().clone();
-    let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&path_str)) else {
-        return StatusCode::FORBIDDEN.into_response();
+    let (safe_path, ext) = match catalog_file(&state, id, false) {
+        Ok(file) => file,
+        Err(status) => return status.into_response(),
     };
     match tokio::fs::File::open(&safe_path).await {
         Ok(file) => {
@@ -300,16 +380,9 @@ async fn api_file_reveal(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> StatusCode {
-    let pair = {
-        let conn = state.db.lock().unwrap();
-        db::load_file_path(&conn, id).ok().flatten()
-    };
-    let Some((path_str, _)) = pair else {
-        return StatusCode::NOT_FOUND;
-    };
-    let cur_root = state.root.read().unwrap().clone();
-    let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&path_str)) else {
-        return StatusCode::FORBIDDEN;
+    let (safe_path, _) = match catalog_file(&state, id, false) {
+        Ok(file) => file,
+        Err(status) => return status,
     };
     open_in_desktop(&safe_path, true)
 }
@@ -342,16 +415,9 @@ async fn api_file_open(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> StatusCode {
-    let pair = {
-        let conn = state.db.lock().unwrap();
-        db::load_file_path(&conn, id).ok().flatten()
-    };
-    let Some((path_str, _)) = pair else {
-        return StatusCode::NOT_FOUND;
-    };
-    let cur_root = state.root.read().unwrap().clone();
-    let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&path_str)) else {
-        return StatusCode::FORBIDDEN;
+    let (safe_path, _) = match catalog_file(&state, id, true) {
+        Ok(file) => file,
+        Err(status) => return status,
     };
     let extension = safe_path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
     let document = matches!(extension.as_str(),
@@ -493,32 +559,37 @@ async fn api_file_ask(
     if question.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Введите вопрос по файлу".to_string()));
     }
-    let detail = {
-        let conn = state.db.lock().unwrap();
-        db::load_file_detail(&conn, id)
+    let (file, safe_path) = {
+        let (root, conn) = current_catalog(&state)
+            .map_err(|status| (status, "Папка обновляется. Повторите поиск.".to_string()))?;
+        let file = db::load_file_detail(&conn, id)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Файл не найден. Повторите поиск.".to_string()))?.file;
+        let path = verify_inside_root(&root, Path::new(&file.path))
+            .ok_or_else(|| (StatusCode::FORBIDDEN, "Оригинал недоступен в выбранной папке.".to_string()))?;
+        (file, path)
     };
-    let Some(detail) = detail else {
-        return Err((StatusCode::NOT_FOUND, "Файл не найден".to_string()));
-    };
-    let cur_root = state.root.read().unwrap().clone();
-    let Some(safe_path) = verify_inside_root(&cur_root, Path::new(&detail.file.path)) else {
-        return Err((StatusCode::FORBIDDEN, "Доступ за пределы папки запрещён".to_string()));
-    };
-
-    let ext = detail.file.ext.clone();
-    let source_size = std::fs::metadata(&safe_path).map_err(|_| (StatusCode::NOT_FOUND, "Оригинал недоступен".to_string()))?.len();
     let readers = state.readers;
-    let extracted = tokio::task::spawn_blocking({
+    let (extracted, source_size, source_changed) = tokio::task::spawn_blocking({
         let question = question.clone();
-        move || indexer::extract_original_text(id, &safe_path, &ext, readers, &question)
+        let ext = file.ext.clone();
+        let stamp = (file.size, file.mtime, file.mtime_ns);
+        move || {
+            let before = source_stamp(&safe_path)
+                .map_err(|_| (StatusCode::NOT_FOUND, "Оригинал недоступен".to_string()))?;
+            let extracted = indexer::extract_original_text(id, &safe_path, &ext, readers, &question);
+            if source_stamp(&safe_path).ok() != Some(before) {
+                return Err(conflict("Оригинал изменился во время чтения. Повторите запрос."));
+            }
+            Ok((extracted, before.0, before != stamp))
+        }
     })
-        .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Не удалось прочитать файл".to_string()))?;
+        .await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Не удалось прочитать файл".to_string()))??;
     let full_text = extracted.content;
     let text_truncated = extracted.engineering_coverage.is_some_and(|coverage| coverage.text_truncated);
     let citations = build_ask_passages(&full_text, &question, !state.llm.is_available());
     let partial = source_size > 256 * 1024 || full_text.chars().count() >= 80_000
-        || !matches!(detail.file.ext.as_str(), "txt" | "md" | "log" | "csv" | "json")
+        || !matches!(file.ext.as_str(), "txt" | "md" | "log" | "csv" | "json")
         || citations.iter().map(|p| p.text.chars().filter(|c| !c.is_whitespace()).count()).sum::<usize>()
            < full_text.chars().filter(|c| !c.is_whitespace()).count();
     let coverage_note = if full_text.trim().is_empty() {
@@ -541,8 +612,8 @@ async fn api_file_ask(
         None
     } else if state.llm.is_available() {
         let llm = state.llm.clone();
-        let name = detail.file.name.clone();
-        let rel = detail.file.rel_path.clone();
+        let name = file.name.clone();
+        let rel = file.rel_path.clone();
         let q = question.clone();
         let pass_clone: Vec<AskPassage> = citations
             .iter()
@@ -561,9 +632,10 @@ async fn api_file_ask(
     };
 
     Ok(Json(serde_json::json!({
-        "id": detail.file.id,
-        "name": detail.file.name,
-        "rel_path": detail.file.rel_path,
+        "id": file.id,
+        "name": file.name,
+        "rel_path": file.rel_path,
+        "source_changed": source_changed,
 
         "read_mode": "direct_original",
         "partial": partial,

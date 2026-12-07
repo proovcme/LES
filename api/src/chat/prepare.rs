@@ -29,7 +29,10 @@ pub async fn prepare(
             .map_err(|_| "CHAT_PREPARATION_FAILED")??;
     if let Some(id) = turn.request["attachment_id"].as_str() {
         let attachment =
-            crate::attachments::bound(context, id.to_owned(), turn.attachment_owner.clone())
+            crate::attachments::bound(
+                context, id.to_owned(), turn.attachment_owner.clone(),
+                turn.request["question"].as_str().unwrap_or("").to_owned(),
+            )
                 .await
                 .map_err(|code| super::error::Failure::new(&code))?;
         turn.request["attachment_context"] = if attachment["media_type"] == "image" {

@@ -91,6 +91,7 @@ def main():
                     evaluate("document.querySelector('#insp-ask-input').value='давление'")
                     click('insp-ask-submit')
                     visible("document.querySelector('#insp-ask-result').textContent.includes('29 Па')")
+                    visible("document.querySelector('#insp-ask-result').textContent.includes('Оригинал изменился')")
                     capture('folder-document.png')
                     click('insp-ask-chat')
                     visible("document.querySelector('.attachment')?.textContent.includes('Проверка давления.txt')")

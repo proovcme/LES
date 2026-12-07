@@ -47,6 +47,7 @@ impl Failure {
                 | "CHAT_REQUEST_NOT_REPLAYABLE"
                 | "IDEMPOTENCY_KEY_REUSED"
                 | "RVT_SNAPSHOT_NOT_READY"
+                | "FOLDER_SOURCE_CHANGED"
         ) {
             StatusCode::CONFLICT
         } else if code.starts_with("CHAT_REQUEST")
@@ -123,6 +124,7 @@ impl Failure {
             "TOOL_SCOPE_VIOLATION"=>"Документ или набор не входит в разрешённую область чтения.",
             "SOURCE_CONTINUATION_VIEW_REQUIRED" => "Для продолжения чтения передайте view_sha256 из предыдущей порции вместе с next_offset.",
             "SOURCE_VIEW_CHANGED" => "Изменился снимок прочитанного текста. Начните чтение заново; старые и новые порции нельзя объединять.",
+            "FOLDER_SOURCE_CHANGED" => "Оригинал изменился. Обновите поиск в Форесте и выберите нужную редакцию снова.",
             "SOURCE_READ_LIMIT" | "CONTEXT_SOURCE_LIMIT" => "Для одного чтения найдено слишком много текста. Уточните область поиска или читайте выбранный документ порциями; источники не были молча пропущены.",
             "SOURCE_ATOMIC_UNIT_OVERFLOW" => "Целая строка таблицы или абзац не помещается. Увеличьте max_chars; фрагмент не был обрезан.",
             "OCR_NO_TEXT" => "На странице не удалось распознать текст. Это не подтверждает отсутствие сведений в оригинале.",

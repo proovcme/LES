@@ -1,5 +1,5 @@
 //! On-demand local folder workspace. Shares the native origin and access policy.
-use crate::{auth, error, Context};
+use crate::{auth, error, json_response, Context};
 use axum::{
     extract::Request,
     http::{Method, StatusCode},
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
-fn read_document_text(
+pub(crate) fn read_document_text(
     path: &Path,
     purpose: les_forest::FormatReadPurpose<'_>,
 ) -> Result<les_forest::FormatText, ()> {
@@ -69,13 +69,13 @@ fn read_document_text(
 }
 
 pub fn routes(context: Arc<Context>) -> Router {
-    let workspace = Arc::new(OnceCell::<Router>::new());
+    let workspace = Arc::new(OnceCell::<(les_forest::Workspace, Router)>::new());
     Router::new().fallback(move |request: Request| {
         let context = context.clone();
         let workspace = workspace.clone();
         async move {
-            let cors = match auth::authorize(&context, request.headers(), true).await {
-                Ok(cors) => cors,
+            let (cors, caller) = match auth::authorize_caller(&context, request.headers(), true).await {
+                Ok(authorized) => authorized,
                 Err(response) => return response,
             };
             if request.method() != Method::GET && !auth::origin_allowed(request.headers(), &cors) {
@@ -104,7 +104,7 @@ pub fn routes(context: Arc<Context>) -> Router {
                         legacy_word: cfg!(windows)
                             .then_some(read_document_text as les_forest::FormatReader),
                     };
-                    les_forest::router_with_readers(
+                    let workspace = les_forest::workspace_with_readers(
                         empty,
                         storage.join("index.sqlite"),
                         Some(format!("http://127.0.0.1:{}", context.listen_port)),
@@ -112,16 +112,32 @@ pub fn routes(context: Arc<Context>) -> Router {
                         false,
                         true,
                         readers,
-                    )
+                    )?;
+                    let router = workspace.router();
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>((workspace, router))
                 })
                 .await;
-            let Ok(app) = app else {
+            let Ok((workspace, app)) = app else {
                 return error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Не удалось открыть каталог папок.",
                 );
             };
-            let mut response: Response = app.clone().oneshot(request).await.unwrap();
+            let selected_id = request.uri().path().strip_prefix("/api/chat-source/")
+                .and_then(|id| id.parse().ok()).filter(|id| *id > 0);
+            let mut response: Response = if let (&Method::POST, Some(id)) = (request.method(), selected_id) {
+                match workspace.select_original(id).await {
+                    Ok(source) => match crate::attachments::save_folder_source(&context, source, &caller).await {
+                        Ok(value) => json_response(StatusCode::OK, value, "rust.folder-source"),
+                        Err(code) => crate::attachments::failure(&code),
+                    },
+                    Err(StatusCode::CONFLICT) => error(StatusCode::CONFLICT, "Оригинал или папка изменились. Обновите поиск и выберите файл снова."),
+                    Err(StatusCode::UNPROCESSABLE_ENTITY) => error(StatusCode::UNPROCESSABLE_ENTITY, "Читалка для выбранного файла недоступна."),
+                    Err(status) => error(status, "Выбранный оригинал недоступен. Повторите поиск."),
+                }
+            } else {
+                app.clone().oneshot(request).await.unwrap()
+            };
             response.headers_mut().extend(cors);
             response
         }
