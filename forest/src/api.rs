@@ -523,6 +523,8 @@ async fn api_file_ask(
            < full_text.chars().filter(|c| !c.is_whitespace()).count();
     let coverage_note = if full_text.trim().is_empty() {
         "Из оригинала не удалось извлечь текст.".to_string()
+    } else if citations.is_empty() && extracted.engineering_excerpt.is_some() {
+        "Найдена сохранённая запись в оригинале.".to_string()
     } else if citations.is_empty() && text_truncated {
         "В прочитанной части совпадений нет. Достигнут предел текста.".to_string()
     } else if citations.is_empty() {
@@ -566,6 +568,7 @@ async fn api_file_ask(
         "read_mode": "direct_original",
         "partial": partial,
         "coverage_note": coverage_note,
+        "engineering_excerpt": extracted.engineering_excerpt,
         "citations": citations,
         "answer": answer
     })))

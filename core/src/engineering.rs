@@ -1,5 +1,7 @@
 //! Search projections of immutable companion snapshots. No CAD decoder or viewer state.
+mod folder_evidence;
 pub mod rvt_inventory;
+pub(crate) use folder_evidence::select as folder_evidence;
 
 use serde_json::{json, Value};
 use std::collections::HashSet;

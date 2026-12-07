@@ -142,6 +142,19 @@ pub struct EngineeringCoverage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineeringField {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineeringExcerpt {
+    pub title: Option<String>,
+    pub fields: Vec<EngineeringField>,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDetail {
     pub file: FileRecord,
     pub text_preview: String,

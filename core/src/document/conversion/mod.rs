@@ -368,6 +368,16 @@ fn engineering(
         hash,
         &decoded,
     )?;
+    if let Some(question) = request["folder_question"]
+        .as_str()
+        .filter(|_| request["folder_text_only"] == true)
+    {
+        if let Some(excerpt) =
+            crate::engineering::folder_evidence(&decoded, &content["engineering_cards"], question)
+        {
+            content["engineering_excerpt"] = excerpt;
+        }
+    }
     if suffix == "rvt" {
         crate::engineering::rvt_inventory::save(request, hash, &decoded)?;
     }

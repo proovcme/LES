@@ -188,6 +188,9 @@ fn folder_text(value: Value, question: Option<&str>) -> Result<Value, &'static s
     // The local catalog needs a bounded text projection. Engineering cards
     // can exceed the worker frame even when the file itself is small.
     let mut projected = json!({"text": &text[..end]});
+    if let Some(excerpt) = value.get("engineering_excerpt") {
+        projected["engineering_excerpt"] = excerpt.clone();
+    }
     if let Some(cards) = value["engineering_cards"]
         .as_array()
         .filter(|_| origin.is_object())

@@ -357,10 +357,12 @@ async function selectFile(id) {
 function renderInspector(detail) {
   const f = detail.file;
   const st = SPECIES_STYLE[f.species] || SPECIES_STYLE.other;
+  const engineering = ['dwg', 'rvt'].includes(f.ext);
 
   els.inspSpecies.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${st.color}"></span> ${escapeHtml(embedded ? (f.ext || st.label).toUpperCase() : st.label)}`;
   els.inspName.textContent = f.name;
   els.inspPath.textContent = f.rel_path === f.name ? '' : f.rel_path;
+  els.inspOpen.textContent = engineering ? 'Открыть оригинал' : 'Открыть';
 
   const statusLabels = {
     indexed: 'Текст в индексе',
@@ -381,10 +383,11 @@ function renderInspector(detail) {
   const coverage = detail.engineering_coverage;
   if (coverage) {
     const format = new Intl.NumberFormat('ru-RU');
-    const lines = [
-      `В индексе целиком ${format.format(coverage.records_indexed)} из ${format.format(coverage.records_read)} прочитанных записей.`,
-    ];
-    if (coverage.records_omitted > 0) lines.push(`Читалка пропустила записи (${format.format(coverage.records_omitted)}).`);
+    const plural = new Intl.PluralRules('ru-RU');
+    const count = (n) => `${format.format(n)} ${{one: 'запись', few: 'записи'}[plural.select(n)] || 'записей'}`;
+    const lines = [`В индексе ${count(coverage.records_indexed)}.`];
+    if (coverage.records_indexed < coverage.records_read) lines.push(`Прочитано: ${count(coverage.records_read)}.`);
+    if (coverage.records_omitted > 0) lines.push(`Пропущено при чтении: ${count(coverage.records_omitted)}.`);
     const stopReasons = {
       time_limit: 'Чтение остановлено по времени. Сохранены обработанные записи.',
       record_limit: 'Достигнут предел числа записей.',
@@ -400,13 +403,22 @@ function renderInspector(detail) {
   }
   els.inspCoverageBox.classList.toggle('hidden', !coverage);
 
-  if (!embedded && f.snippet_preview && f.snippet_preview.trim()) {
+  const hit = engineering && state.query.trim() && state.hits.find((item) => item.id === f.id);
+  const match = hit && formatSummary(hit)
+    .split(/\s+(?:(?:properties|identifiers)\s*\/|ID:|Сохранённые свойства объекта)/u)
+    .find((part) => part.includes('<mark>'));
+  els.inspSummaryBox.querySelector('h3').textContent = match ? 'Найдено в индексе' : 'Содержание';
+  if (match) {
+    els.inspSummary.innerHTML = match;
+    els.inspSummaryBox.classList.remove('hidden');
+  } else if (!embedded && !engineering && f.snippet_preview && f.snippet_preview.trim()) {
     els.inspSummary.textContent = f.snippet_preview;
     els.inspSummaryBox.classList.remove('hidden');
   } else {
     els.inspSummary.textContent = '';
     els.inspSummaryBox.classList.add('hidden');
   }
+  if (engineering && hit && !inspAskInput.value.trim()) inspAskInput.value = state.query.trim();
   if (els.inspAiSummary) {
     els.inspAiSummary.disabled = false;
     els.inspAiSummary.textContent = '✦ AI-саммари';
@@ -423,7 +435,7 @@ function renderInspector(detail) {
   if (detail.text_preview && detail.text_preview.trim()) {
     els.inspTextTitle.textContent = f.text_status === 'ocr'
       ? 'Текст со скриншота (Apple Vision OCR)'
-      : 'Содержимое из индекса';
+      : engineering ? 'Извлечённый текст индекса' : 'Содержимое из индекса';
     els.inspTextSec.open = false;
     els.inspText.textContent = detail.text_preview;
     els.inspTextSec.classList.remove('hidden');
@@ -1436,6 +1448,18 @@ const inspAskForm = document.getElementById('insp-ask-form');
 const inspAskInput = document.getElementById('insp-ask-input');
 const inspAskResult = document.getElementById('insp-ask-result');
 const inspAskSubmit = document.getElementById('insp-ask-submit');
+
+function renderEngineeringExcerpt(excerpt) {
+  const title = excerpt.title ? `<h4>${escapeHtml(excerpt.title)}</h4>` : '';
+  const fields = excerpt.fields.length
+    ? `<dl>${excerpt.fields.map(({ label, value }) =>
+      `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl>`
+    : '';
+  return `<ul class="ask-citations"><li class="engineering-excerpt">
+    <strong>Фрагмент из оригинала</strong>${title}${fields}
+    <details><summary>Подробности</summary><p>${escapeHtml(excerpt.raw)}</p></details>
+  </li></ul>`;
+}
 const ASK_DRAFT_KEY = 'les.forest.ask.draft';
 if (inspAskInput) {
   try {
@@ -1478,10 +1502,14 @@ if (inspAskForm && inspAskInput && inspAskResult && inspAskSubmit) {
       if (data.coverage_note) {
         parts.push(`<p class="ask-coverage">${escapeHtml(data.coverage_note)}</p>`);
       }
+      if (data.engineering_excerpt) parts.push(renderEngineeringExcerpt(data.engineering_excerpt));
       if (Array.isArray(data.citations) && data.citations.length) {
-        parts.push('<ul class="ask-citations">' + data.citations.map((c) =>
+        const citations = '<ul class="ask-citations">' + data.citations.map((c) =>
           `<li><strong>[${c.index}] ${escapeHtml(c.locator)}</strong><p>${escapeHtml(c.text)}</p></li>`
-        ).join('') + '</ul>');
+        ).join('') + '</ul>';
+        parts.push(data.engineering_excerpt
+          ? `<details class="ask-details"><summary>Все цитаты</summary>${citations}</details>`
+          : citations);
       }
       inspAskResult.innerHTML = parts.join('');
     } finally {

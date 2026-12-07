@@ -217,6 +217,7 @@ pub struct TextBatchItem {
     pub content: String,
     pub preview: String,
     pub engineering_coverage: Option<EngineeringCoverage>,
+    pub engineering_excerpt: Option<crate::model::EngineeringExcerpt>,
 }
 
 pub fn update_text_batch<'a>(

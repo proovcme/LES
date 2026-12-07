@@ -35,6 +35,7 @@ pub enum FormatReadPurpose<'a> {
 pub struct FormatText {
     pub text: String,
     pub engineering_coverage: Option<EngineeringCoverage>,
+    pub engineering_excerpt: Option<model::EngineeringExcerpt>,
 }
 
 #[derive(Clone, Copy, Default)]

@@ -864,6 +864,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 content: String::new(),
                                 preview: String::new(),
                                 engineering_coverage: None,
+                                engineering_excerpt: None,
                             },
                             None,
                         ));
@@ -878,6 +879,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 content: capped,
                                 preview,
                                 engineering_coverage: None,
+                                engineering_excerpt: None,
                             },
                             Some(vec),
                         ));
@@ -898,6 +900,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                     content: String::new(),
                     preview: String::new(),
                     engineering_coverage: None,
+                    engineering_excerpt: None,
                 },
                 None,
             ));
@@ -1298,12 +1301,12 @@ fn extract_text(
             "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
             _ => extract_plain_text(path),
         }?;
-        Ok(crate::FormatText { text, engineering_coverage: None })
+        Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None })
     })
     .unwrap_or(Err(()));
 
     match extracted {
-        Ok(crate::FormatText { text, engineering_coverage }) => {
+        Ok(crate::FormatText { text, engineering_coverage, engineering_excerpt }) => {
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 TextBatchItem {
@@ -1312,6 +1315,7 @@ fn extract_text(
                     content: String::new(),
                     preview: String::new(),
                     engineering_coverage,
+                    engineering_excerpt,
                 }
             } else {
                 let capped = if ext == "pdf" && readers.pdf.is_some()
@@ -1329,6 +1333,7 @@ fn extract_text(
                     content: capped,
                     preview,
                     engineering_coverage,
+                    engineering_excerpt,
                 }
             }
         }
@@ -1338,6 +1343,7 @@ fn extract_text(
             content: String::new(),
             preview: String::new(),
             engineering_coverage: None,
+            engineering_excerpt: None,
         },
     }
 }
@@ -1542,7 +1548,7 @@ mod tests {
         fn saved_text(path: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             READS.fetch_add(1, Ordering::SeqCst);
             let text = std::fs::read_to_string(path).map_err(|_| ())?;
-            Ok(crate::FormatText { text, engineering_coverage: None })
+            Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None })
         }
 
         let directory = std::env::temp_dir().join(format!("les-duplicate-dwg-{}", std::process::id()));
@@ -1584,6 +1590,7 @@ mod tests {
         fn saved_text(_: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             Ok(crate::FormatText {
                 text: format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)),
+                engineering_excerpt: None,
                 engineering_coverage: Some(crate::EngineeringCoverage {
                     records_read: 10, records_indexed: 8, records_omitted: Some(5),
                     reader_reported_gaps: false, reader_stop: None, text_truncated: true,
