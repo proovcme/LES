@@ -998,6 +998,7 @@ def test_folder_index_saves_project_data_with_pdf_pages_and_table_rows(folder_pd
         b'BT /F1 11 Tf 20 270 Td (Sheet title: Pump room section) Tj ET',
     ])
     grid(root / 'equipment.pdf')
+    grid(root / 'equipment-rotated.pdf', rotate=True)
     word = Document()
     word.add_paragraph('Адрес: абонентский адрес')
     word.add_paragraph('Наименование объекта: Контрольная модель')
@@ -1041,6 +1042,8 @@ def test_folder_index_saves_project_data_with_pdf_pages_and_table_rows(folder_pd
     table = project('equipment.pdf')['tables'][0]
     assert table['kind'] == 'specification'
     assert table['rows'][0] == {'source':{'page':1,'row':2}, 'cells':['1','Alpha item','pcs','17.25']}
+    rotated = project('equipment-rotated.pdf')['tables'][0]
+    assert rotated['rows'] == table['rows']
     rooms = project('rooms.docx')
     assert [field['kind'] for field in rooms['fields']] == ['project_name']
     assert rooms['tables'][0]['kind'] == 'room_schedule'
@@ -1072,6 +1075,32 @@ def test_folder_index_saves_project_data_with_pdf_pages_and_table_rows(folder_pd
     wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
     ids = {file['name']:file['id'] for file in client.get(base + '/search').raise_for_status().json()['hits']}
     assert project(pdf.name)['fields'][0]['value'] == '14 Test Road'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX OCR fixture')
+def test_folder_index_runs_local_ocr_on_pdf_scans(folder_pdfium, monkeypatch, tmp_path, request):
+    from tests.pdf_fixtures import write_pdf
+
+    helper = tmp_path / 'fixture-ocr'
+    helper.write_text("#!/bin/sh\nprintf '%s\\n' 'Project code: CONTROL-42' 'Raster source Airway'\n", encoding='utf-8')
+    helper.chmod(0o755)
+    monkeypatch.setenv('LES_RUNTIME_HOME', str(tmp_path))
+    monkeypatch.setenv('LES_STATE_ROOT', str(tmp_path / 'state'))
+    monkeypatch.setenv('RAG_OCR_BACKEND', 'tesseract')
+    monkeypatch.setenv('RAG_OCR_TESSERACT_BIN', str(helper))
+    client, _, directory = request.getfixturevalue('gateway')
+    root = directory / 'PDF audit'
+    root.mkdir()
+    write_pdf(root / 'scan.pdf', ['Native text for the cover page', None])
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    hit, = client.get(base + '/search', params={'q':'Airway'}).raise_for_status().json()['hits']
+    detail = client.get(f'{base}/file/{hit["id"]}').raise_for_status().json()
+    assert detail['file']['text_status'] == 'ocr'
+    assert 'Native text for the cover page' in detail['text_preview']
+    field, = detail['project_data']['fields']
+    assert (field['value'], field['source']['page']) == ('CONTROL-42', 2)
 
 
 def test_folder_search_reads_late_pdf_pages_with_no_qdrant(folder_pdfium, gateway):

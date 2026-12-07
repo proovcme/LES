@@ -130,6 +130,7 @@ pub enum EngineeringStop {
     TimeLimit,
     RecordLimit,
     ReaderLimit,
+    ReaderError,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

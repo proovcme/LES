@@ -363,6 +363,13 @@ fn engineering(
         result["source_sha256"] = json!(hash);
         return Ok(result);
     }
+    if suffix == "rvt" && request["folder_text_only"] == true && request["folder_rvt_search"] == true {
+        return crate::engineering::native_rvt_search_content(
+            path.file_name().and_then(|name| name.to_str()).ok_or("DOCUMENT_PATH_INVALID")?,
+            hash,
+            &decoded,
+        );
+    }
     let mut content = crate::engineering::native_content(
         path.file_name()
             .and_then(|name| name.to_str())

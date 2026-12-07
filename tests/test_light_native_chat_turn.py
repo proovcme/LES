@@ -133,6 +133,9 @@ if options['mode'] == 'inventory':
 else:
     with original.open('rb') as file:
         name = file.readline().decode().strip()
+    incomplete = name.startswith('ЧАСТИЧНЫЙ')
+    if incomplete and options['offset'] != 0:
+        sys.exit(3)
     row = {'class_name': 'Level', 'identity': {'element_id': 10}, 'root_fields': {'m_name': name}}
     info = {'class_name': 'ProjectInfo', 'identity': {'element_id': 20},
             'root_fields': {'m_projectAddress': '12 Test Road'}}
@@ -141,7 +144,7 @@ else:
     output.with_suffix('.summary.json').write_text(json.dumps({
         'schema_version': 2, 'schema_sha256': signature, 'output_bytes': len(data),
         'record_count': 2, 'status': 'extracted_requires_review',
-        'pagination': {'offset': options['offset'], 'returned': 2, 'next_offset': None},
+        'pagination': {'offset': options['offset'], 'returned': 2, 'next_offset': 2 if incomplete else None},
     }))
 """.lstrip(), encoding='utf-8')
     reader.chmod(0o755)
@@ -203,6 +206,16 @@ else:
     rejected = client.post('/api/chat', json=question)
     assert rejected.status_code == 409 and rejected.json()['code'] == 'FOLDER_SOURCE_CHANGED', rejected.text
     assert len(turn.seen) == sent
+
+    (root / 'Partial.rvt').write_text('ЧАСТИЧНЫЙ уровень\n', encoding='utf-8')
+    client.post(base + '/reindex').raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    partial, = client.get(base + '/search', params={'q':'ЧАСТИЧНЫЙ'}).raise_for_status().json()['hits']
+    saved = client.get(base + f'/file/{partial["id"]}').raise_for_status().json()
+    assert saved['file']['text_status'] == 'indexed'
+    assert saved['engineering_coverage']['reader_stop'] == 'reader_error'
+    assert saved['engineering_coverage']['records_read'] == 2
+    assert saved['project_data']['fields'][0]['value'] == '12 Test Road'
 
 def test_json_and_stream_share_native_turn_and_repeated_key_never_calls_model(native_turn):
     t=native_turn;request={'question':'Привет 日本語','session_id':'fixture-turn'};headers={**HEADERS,'Idempotency-Key':'once'}

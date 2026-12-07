@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
+    time::{Duration, Instant},
 };
 
 const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
@@ -40,6 +41,7 @@ fn page_text(
     pdf: &dyn PdfiumLibraryBindings,
     page: FPDF_PAGE,
     native_layout: bool,
+    rotated_tables: bool,
 ) -> Result<(String, Option<layout::PageLayout>), &'static str> {
     // The page belongs to a live document in this single-threaded worker.
     let text = unsafe { pdf.FPDFText_LoadPage(page) };
@@ -50,7 +52,7 @@ fn page_text(
         (
             raw,
             native_layout
-                .then(|| layout::read(pdf, page, text))
+                .then(|| layout::read(pdf, page, text, rotated_tables))
                 .flatten(),
         )
     });
@@ -263,7 +265,7 @@ fn read_pages(
         }
         let result = (|| {
             let (mut text, native_view) =
-                page_text(pdf, page, tables.is_none() && layout_warning.is_none())?;
+                page_text(pdf, page, tables.is_none() && layout_warning.is_none(), false)?;
             let view = if let Some(code) = layout_warning {
                 table_warnings.push(json!({"page":index+1,"code":code}));
                 None
@@ -394,7 +396,12 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
     let pdf = library.0.as_ref();
     let ocr = (!options["ocr"].is_null())
         .then(|| crate::pdf_ocr::Ocr::new(&options["ocr"]))
-        .transpose()?;
+        .transpose();
+    let ocr = if options["kind"] == "folder_text" {
+        ocr.unwrap_or_default()
+    } else {
+        ocr?
+    };
     if options["kind"] == "image_ocr" {
         if let Some(ocr) = ocr {
             return Ok(json!({"ocr":true,"text":ocr.image(path)?}));
@@ -494,7 +501,7 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
             read_page(pdf, document, options, parser_hash.as_deref(), ocr.as_ref())
         }
         Some("source_preview") => preview::render(pdf, document, options),
-        Some("folder_text") => folder_text(pdf, document, options["project_data"] == true),
+        Some("folder_text") => folder_text(pdf, document, options["project_data"] == true, ocr.as_ref()),
         _ => read_pages(
             pdf,
             document,
@@ -530,6 +537,7 @@ fn folder_text(
     pdf: &dyn PdfiumLibraryBindings,
     document: FPDF_DOCUMENT,
     project_data: bool,
+    ocr: Option<&crate::pdf_ocr::Ocr<'_>>,
 ) -> Result<Value, &'static str> {
     const TEXT_BYTES: usize = 2 * 1024 * 1024;
     let count = unsafe { pdf.FPDF_GetPageCount(document) };
@@ -539,6 +547,9 @@ fn folder_text(
 
     let mut text = String::new();
     let mut page_error = false;
+    let mut recognized_pages = 0;
+    let mut ocr_attempts = 0;
+    let ocr_deadline = Instant::now() + Duration::from_secs(52);
     let mut project = project_data.then(les_core::project_data::ProjectData::default);
     for index in 0..count {
         let page = unsafe { pdf.FPDF_LoadPage(document, index) };
@@ -546,7 +557,25 @@ fn folder_text(
             page_error = true;
             continue;
         }
-        let result = page_text(pdf, page, project_data);
+        let result = page_text(pdf, page, project_data, project_data).map(|(mut value, layout)| {
+            if let Some(ocr) = ocr.filter(|_| ocr_attempts < 24 && Instant::now() < ocr_deadline) {
+                if value.chars().take(20).count() < 20
+                    && scan_objects(pdf, page, None, 0, value.is_empty()).unwrap_or(false)
+                {
+                    ocr_attempts += 1;
+                    if let Ok(Some(recognized)) = ocr.page(pdf, page) {
+                        if !recognized.trim().is_empty() && recognized.trim() != value.trim() {
+                            if !value.is_empty() {
+                                value.push('\n');
+                            }
+                            value.push_str(&recognized);
+                            recognized_pages += 1;
+                        }
+                    }
+                }
+            }
+            (value, layout)
+        });
         unsafe { pdf.FPDF_ClosePage(page) };
         let Ok((value, layout)) = result else {
             page_error = true;
@@ -562,7 +591,7 @@ fn folder_text(
         }
         if let Some(project) = &mut project {
             let rows = layout.as_ref().filter(|_| end == value.len())
-                .map_or(&[] as &[Vec<String>], |layout| layout.rows.as_slice());
+                .map_or(&[] as &[les_core::project_data::PdfGridRow], |layout| layout.rows.as_slice());
             project.read_page(index as u64 + 1, &value[..end], rows);
         }
         text.push_str(&value[..end]);
@@ -577,7 +606,7 @@ fn folder_text(
     if text.is_empty() && page_error {
         return Err("PDF_TEXT_UNAVAILABLE");
     }
-    let mut result = json!({"text": text});
+    let mut result = json!({"text": text,"ocr":recognized_pages > 0});
     if let Some(project) = project {
         let data = project.finish();
         if !les_core::project_data::is_empty(&data) {
@@ -592,10 +621,14 @@ pub(crate) fn read_folder_text(
     purpose: les_forest::FormatReadPurpose<'_>,
 ) -> Result<les_forest::FormatText, ()> {
     let index = matches!(purpose, les_forest::FormatReadPurpose::Index);
-    let request = |project| json!({"kind":"folder_text","path":path,"project_data":project});
-    let value = match worker_source(request(index)) {
+    let request = |project, ocr: Option<&Value>| json!({"kind":"folder_text","path":path,"project_data":project,"ocr":ocr});
+    let ocr = crate::document_dispatch::configured_ocr(None).ok().map(|mut options| {
+        options["timeout_ms"] = json!(8_000);
+        options
+    });
+    let value = match worker_source(request(index, ocr.as_ref())) {
         Err(code) if index && matches!(code.as_str(), "WORKER_TIMEOUT" | "WORKER_EXITED") => {
-            worker_source(request(false))
+            worker_source(request(false, None))
         }
         value => value,
     }.map_err(|_| ())?;
@@ -634,7 +667,7 @@ fn read_page(
         return Err("PDF_PAGE_UNAVAILABLE");
     }
     let result = (|| {
-        let (raw, native_view) = page_text(pdf, page, parser_hash.is_none())?;
+        let (raw, native_view) = page_text(pdf, page, parser_hash.is_none(), false)?;
         let scanned =
             raw.chars().take(20).count() < 20 && scan_objects(pdf, page, None, 0, raw.is_empty())?;
         let recognized = if scanned {

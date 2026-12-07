@@ -376,7 +376,7 @@ function renderInspector(detail) {
 
   const statusLabels = {
     indexed: 'Текст в индексе',
-    ocr: 'Распознано Apple Vision OCR',
+    ocr: 'Есть распознанный текст',
     pending: 'Ожидает разбора',
     ocr_pending: 'Ожидает OCR',
     empty: 'Нет текста',
@@ -402,6 +402,7 @@ function renderInspector(detail) {
       time_limit: 'Чтение остановлено по времени. Сохранены обработанные записи.',
       record_limit: 'Достигнут предел числа записей.',
       reader_limit: 'Достигнут предел данных читалки.',
+      reader_error: 'Чтение прервалось. Сохранены проверенные записи.',
     };
     const stopReason = stopReasons[coverage.reader_stop];
     if (stopReason) lines.push(stopReason);
@@ -444,7 +445,7 @@ function renderInspector(detail) {
 
   if (detail.text_preview && detail.text_preview.trim()) {
     els.inspTextTitle.textContent = f.text_status === 'ocr'
-      ? 'Текст со скриншота (Apple Vision OCR)'
+      ? 'Извлечённый и распознанный текст'
       : engineering ? 'Извлечённый текст индекса' : 'Содержимое из индекса';
     els.inspTextSec.open = false;
     els.inspText.textContent = detail.text_preview;
@@ -727,7 +728,7 @@ function projectLocation(source = {}) {
     source.page && `стр. ${source.page}`,
     source.sheet && `лист «${source.sheet}»`,
     source.row && `строка ${source.row}`,
-    source.handle && `DWG ${source.handle}`,
+    source.handle && (source.method === 'table_definition' ? `Блок DWG ${source.handle}` : `DWG ${source.handle}`),
     source.element_id && `ElementId ${source.element_id}`,
     !source.row && source.line && `строка текста ${source.line}`,
   ].filter(Boolean).join(' · ');
@@ -741,6 +742,7 @@ function renderProjectData(data) {
     room_schedule: 'Экспликация помещений',
     specification: 'Спецификация',
     calculation_table: 'Расчётная таблица',
+    cad_table: 'Таблица DWG',
   };
   const fields = data.fields.map((field) =>
     `<li><strong>${escapeHtml(field.label)}</strong> · ${escapeHtml(String(field.value))}${projectLocation(field.source)}</li>`);

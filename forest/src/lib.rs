@@ -34,6 +34,8 @@ pub enum FormatReadPurpose<'a> {
 #[derive(serde::Deserialize)]
 pub struct FormatText {
     pub text: String,
+    #[serde(default)]
+    pub ocr: bool,
     pub engineering_coverage: Option<EngineeringCoverage>,
     pub engineering_excerpt: Option<model::EngineeringExcerpt>,
     pub project_data: Option<serde_json::Value>,

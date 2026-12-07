@@ -263,6 +263,12 @@ pub fn run_documents(request: &Value) -> Result<Value, &'static str> {
 pub fn run_documents_fresh(request: &Value) -> Result<Value, &'static str> {
     run_in_with_session(request, &FORMAT_POOL, 2 * 1024 * 1024 * 1024, true)
 }
+pub fn run_large_rvt_document(request: &Value) -> Result<Value, &'static str> {
+    if crate::system_memory::available()? < 6 * 1024 * 1024 * 1024 {
+        return Err("MEMORY_ADMISSION_BLOCKED");
+    }
+    run_in(request, &FORMAT_POOL, 4 * 1024 * 1024 * 1024)
+}
 pub fn run_parsers(request: &Value) -> Result<Value, &'static str> {
     run_in(request, &PARSER_POOL, 2 * 1024 * 1024 * 1024)
 }
@@ -325,7 +331,7 @@ fn run_in_with_session(
         .as_u64()
         .filter(|n| (100..=3_600_000).contains(n))
         .ok_or("WORKER_TIMEOUT_INVALID")?;
-    let key = serde_json::to_string(&json!([program, args, directory, request["context"]]))
+    let key = serde_json::to_string(&json!([program, args, directory, request["context"], memory_limit]))
         .map_err(|_| "WORKER_INPUT_INVALID")?;
     let deadline = Instant::now() + Duration::from_millis(timeout);
     let generation = GENERATION.load(Ordering::SeqCst);

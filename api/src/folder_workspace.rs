@@ -35,6 +35,9 @@ pub(crate) fn read_document_text(
             if dwg {
                 input["folder_dwg_search"] = json!(true);
             }
+            if extension == "rvt" {
+                input["folder_rvt_search"] = json!(true);
+            }
             if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "csv") {
                 input["view"] = json!("folder");
             }
@@ -50,19 +53,32 @@ pub(crate) fn read_document_text(
         "directory": program.parent(),
         "args": ["--serve-document-formats"],
         "context": "les.format-dispatch.v1",
-        "timeout_ms": 120_000,
+        // The RVT reader stops collecting before the worker frames its partial result.
+        // Leave time for revision checks and the bounded search projection.
+        "timeout_ms": if input["folder_rvt_search"] == true { 165_000 } else { 120_000 },
         "input": input
     });
-    let reply = les_core::run_native_documents(&request);
+    let large_rvt = cfg!(windows) && input["folder_rvt_search"] == true
+        && path.metadata().is_ok_and(|metadata| metadata.len() >= 256 * 1024 * 1024);
+    let reply = if large_rvt {
+        les_core::run_native_large_rvt_document(&request)
+            .or_else(|code| if code == "MEMORY_ADMISSION_BLOCKED" {
+                les_core::run_native_documents(&request)
+            } else {
+                Err(code)
+            })
+    } else {
+        les_core::run_native_documents(&request)
+    };
     let code = match &reply {
         Ok(reply) => reply["result"]["code"]
             .as_str()
             .or_else(|| reply["code"].as_str()),
         Err(code) => Some(*code),
-    };
+    }.map(str::to_owned);
     let reply = if dwg
         && matches!(
-            code,
+            code.as_deref(),
             Some("WORKER_TIMEOUT" | "WORKER_EXITED" | "ENGINEERING_READER_FAILED")
         ) {
         eprintln!("{}", json!({"event":"folder_dwg_reader_retry","code":code}));
@@ -78,6 +94,10 @@ pub(crate) fn read_document_text(
         reply
     };
     let mut reply = reply.map_err(|_| ())?;
+    if extension == "rvt" && reply["result"]["status"] != "completed" {
+        eprintln!("{}", json!({"event":"folder_rvt_read_failed","code":code}));
+        return Err(());
+    }
     serde_json::from_value(reply["result"]["value"].take()).map_err(|_| ())
 }
 

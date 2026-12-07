@@ -175,9 +175,7 @@ pub fn serve() -> Result<(), &'static str> {
             } else {
                 None
             };
-            let mut projected = if input["folder_dwg_search"] == true
-                && value["engineering_coverage"].is_object()
-            {
+            let mut projected = if value["engineering_coverage"].is_object() {
                 value
             } else {
                 folder_text(value, input["folder_question"].as_str())?

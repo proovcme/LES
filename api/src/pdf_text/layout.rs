@@ -8,14 +8,14 @@ const MOVE_TO: u32 = 2;
 const LINE_TO: u32 = 0;
 
 pub(super) struct PageLayout {
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<les_core::project_data::PdfGridRow>,
     outside: String,
 }
 
 impl PageLayout {
     pub(super) fn evidence_text(self) -> String {
         let mut output = String::from("[Ячейки PDF]\n");
-        for row in self.rows.iter().filter(|row| row.iter().any(|cell| !cell.is_empty())) {
+        for row in self.rows.iter().map(|row| &row.cells).filter(|row| row.iter().any(|cell| !cell.is_empty())) {
             output.push('|');
             output.push_str(&row.iter().map(|cell| cell.replace('|', "\\|"))
                 .collect::<Vec<_>>().join("|"));
@@ -33,6 +33,7 @@ pub(super) fn read(
     pdf: &dyn PdfiumLibraryBindings,
     page: FPDF_PAGE,
     text: FPDF_TEXTPAGE,
+    rotated_tables: bool,
 ) -> Option<PageLayout> {
     let mut horizontal = Vec::new();
     let mut vertical = Vec::new();
@@ -54,6 +55,18 @@ pub(super) fn read(
     if !(1..=200_000).contains(&n) {
         return None;
     }
+    let turns = if rotated_tables {
+        let mut counts = [0; 4];
+        for i in 0..n {
+            let angle = unsafe { pdf.FPDFText_GetCharAngle(text, i) };
+            if let Some(turn) = orthogonal_turn(angle) {
+                counts[turn as usize] += 1;
+            }
+        }
+        (1..=3).find(|turn| counts[*turn as usize] > n / 2).unwrap_or(0)
+    } else {
+        0
+    };
     let mut glyphs = Vec::new();
     for i in 0..n {
         let c = char::from_u32(unsafe { pdf.FPDFText_GetUnicode(text, i) })?;
@@ -69,18 +82,45 @@ pub(super) fn read(
         if [l, r, b, t, x, y].iter().any(|n| !f64::is_finite(*n)) {
             return None;
         }
+        let angle = unsafe { pdf.FPDFText_GetCharAngle(text, i) };
+        if turns != 0 && orthogonal_turn(angle) != Some(turns) {
+            continue;
+        }
+        let (tx, ty) = unrotate(turns, (l + r) / 2., (b + t) / 2.);
+        let (_, baseline) = unrotate(turns, x, y);
+        let (left, _) = unrotate(turns, l, b);
+        let (right, _) = unrotate(turns, r, t);
         glyphs.push(Glyph {
             c,
-            x: (l + r) / 2.,
-            y: (b + t) / 2.,
-            baseline: y,
-            left: l,
-            right: r,
+            x: tx,
+            y: ty,
+            baseline,
+            left: left.min(right),
+            right: left.max(right),
             order: i,
-            rotated: unsafe { pdf.FPDFText_GetCharAngle(text, i) }.abs() > 0.05,
+            rotated: turns == 0 && angle.abs() > 0.05,
         });
     }
+    if turns != 0 {
+        (horizontal, vertical) = geometry::unrotate_grid(horizontal, vertical, turns);
+    }
     geometry::reflow(glyphs, horizontal, vertical)
+        .or_else(|| if turns != 0 { read(pdf, page, text, false) } else { None })
+}
+
+fn orthogonal_turn(angle: f32) -> Option<i32> {
+    let turns = angle / std::f32::consts::FRAC_PI_2;
+    // PDFium reports a clockwise angle. The page geometry uses positive y up.
+    ((turns - turns.round()).abs() <= 0.04).then_some((-(turns.round() as i32)).rem_euclid(4))
+}
+
+fn unrotate(turns: i32, x: f64, y: f64) -> (f64, f64) {
+    match turns {
+        1 => (y, -x),
+        2 => (-x, -y),
+        3 => (-y, x),
+        _ => (x, y),
+    }
 }
 
 fn paths(

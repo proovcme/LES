@@ -577,7 +577,8 @@ pub fn run_full_index(
         // spend their per-file timeout waiting behind unrelated drawings.
         let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
             .partition(|file| readers.format_worker(&file.ext).is_some()
-                || readers.office_reader(&file.ext).is_some());
+                || readers.office_reader(&file.ext).is_some()
+                || file.ext == "pdf" && readers.pdf.is_some());
         let mut results: Vec<_> = parallel.into_par_iter().map(|pf| {
             with_vector(pf, extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers))
         }).collect();
@@ -1340,12 +1341,12 @@ fn extract_text(
         } else {
             None
         };
-        Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None, project_data })
+        Ok(crate::FormatText { text, ocr: false, engineering_coverage: None, engineering_excerpt: None, project_data })
     })
     .unwrap_or(Err(()));
 
     match extracted {
-        Ok(crate::FormatText { text, engineering_coverage, engineering_excerpt, project_data }) => {
+        Ok(crate::FormatText { text, ocr, engineering_coverage, engineering_excerpt, project_data }) => {
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 TextBatchItem {
@@ -1369,7 +1370,7 @@ fn extract_text(
                 let preview = build_smart_summary(ext, &capped);
                 TextBatchItem {
                     id,
-                    status: "indexed",
+                    status: if ocr { "ocr" } else { "indexed" },
                     content: capped,
                     preview,
                     engineering_coverage,
@@ -1590,7 +1591,7 @@ mod tests {
         fn saved_text(path: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             READS.fetch_add(1, Ordering::SeqCst);
             let text = std::fs::read_to_string(path).map_err(|_| ())?;
-            Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None, project_data: None })
+            Ok(crate::FormatText { text, ocr: false, engineering_coverage: None, engineering_excerpt: None, project_data: None })
         }
 
         let directory = std::env::temp_dir().join(format!("les-duplicate-dwg-{}", std::process::id()));
@@ -1632,6 +1633,7 @@ mod tests {
         fn saved_text(_: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             Ok(crate::FormatText {
                 text: format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)),
+                ocr: false,
                 engineering_excerpt: None,
                 engineering_coverage: Some(crate::EngineeringCoverage {
                     records_read: 10, records_indexed: 8, records_omitted: Some(5),

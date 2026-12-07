@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 const MAX_FIELDS: usize = 96;
 const MAX_TABLES: usize = 24;
-const MAX_ROWS: usize = 160;
+const MAX_ROWS: usize = 512;
 const MAX_COLUMNS: usize = 32;
 const MAX_CELL_CHARS: usize = 1024;
 const MAX_PROJECTION_BYTES: usize = 256 * 1024;
@@ -15,6 +15,11 @@ pub struct ProjectData {
     rows: usize,
     bytes: usize,
     truncated: bool,
+}
+
+pub struct PdfGridRow {
+    pub cells: Vec<String>,
+    pub columns: Vec<(f64, f64)>,
 }
 
 fn label_key(value: &str) -> String {
@@ -78,8 +83,9 @@ pub fn table_kind(title: &str, headers: &[String]) -> Option<&'static str> {
     let area = any(|s| s.starts_with("площадь"));
     let section = any(|s| matches!(s, "раздел" | "марка раздела" | "номер раздела"));
     let sheet = any(|s| matches!(s, "лист" | "номер листа" | "sheet number"));
-    let quantity = any(|s| matches!(s, "количество" | "кол во" | "кол" | "quantity"));
-    let unit = any(|s| matches!(s, "ед изм" | "единица измерения" | "единица" | "unit"));
+    let quantity = any(|s| matches!(s, "количество" | "кол во" | "кол" | "quantity")
+        || s.starts_with("количество ") || s.starts_with("кол во "));
+    let unit = any(unit_label);
     if section && code && name {
         Some("project_contents")
     } else if sheet && name {
@@ -93,6 +99,12 @@ pub fn table_kind(title: &str, headers: &[String]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn unit_label(key: &str) -> bool {
+    matches!(key, "ед" | "единица" | "unit")
+        || key.starts_with("ед изм")
+        || key.starts_with("единица измерения")
 }
 
 impl ProjectData {
@@ -194,27 +206,55 @@ impl ProjectData {
         }
     }
 
-    pub fn read_page(&mut self, page: u64, text: &str, grid: &[Vec<String>]) {
+    pub fn read_page(&mut self, page: u64, text: &str, grid: &[PdfGridRow]) {
         extract_text(text, self, Some(page));
+        let titles = text.lines().map(str::trim).filter_map(|line| {
+            table_kind(line, &[]).filter(|_| line.chars().count() <= 160)
+                .map(|kind| (kind, line))
+        }).collect::<std::collections::BTreeMap<_, _>>();
         let mut index = 0;
-        while let Some(cells) = grid.get(index) {
+        while let Some(header) = grid.get(index) {
+            let cells = &header.cells;
             if let [label, value] = cells.as_slice() {
                 self.field(label, &json!(value), json!({"page":page,"row":index+1,"column":2}));
             }
-            if let Some(kind) = table_kind("", cells) {
+            let kind = table_kind("", cells).or_else(|| {
+                (titles.len() == 1
+                    && titles.contains_key("specification")
+                    && cells.len() >= 4
+                    && cells.iter().any(|cell| label_key(cell).starts_with("наименование"))
+                    && cells.iter().any(|cell| unit_label(&label_key(cell))))
+                    .then_some("specification")
+            });
+            if let Some(kind) = kind {
                 let start = index + 1;
-                let end = start + grid[start..].iter().take_while(|row| {
-                    row.len() == cells.len() && row.iter().any(|cell| !cell.trim().is_empty())
-                        && table_kind("", row).is_none()
-                }).count();
-                if end > start {
-                    let rows = (start..end).map(|row| {
-                        let values = grid[row].iter().map(|cell| {
-                            if cell.is_empty() { Value::Null } else { json!(cell) }
-                        }).collect();
-                        (json!({"page":page,"row":row+1}), values)
-                    });
-                    self.table(kind, "", cells, rows, json!({"page":page,"row":index+1}));
+                let mut end = start;
+                let mut rows = Vec::new();
+                while let Some(row) = grid.get(end) {
+                    if same_pdf_columns(&header.columns, &row.columns) {
+                        if let Some(next_kind) = table_kind("", &row.cells) {
+                            if next_kind != kind || row.cells != *cells {
+                                break;
+                            }
+                        } else if row.cells.iter().any(|cell| !cell.trim().is_empty())
+                            && !(end == start && kind == "specification"
+                                && row.cells.iter().enumerate().all(|(column, cell)| {
+                                    cell.trim().parse::<usize>().ok() == Some(column + 1)
+                                }))
+                        {
+                            let values = row.cells.iter().map(|cell| {
+                                if cell.is_empty() { Value::Null } else { json!(cell) }
+                            }).collect();
+                            rows.push((json!({"page":page,"row":end+1}), values));
+                        }
+                    } else if !pdf_group_band(&header.columns, &row.columns) {
+                        break;
+                    }
+                    end += 1;
+                }
+                if !rows.is_empty() {
+                    self.table(kind, titles.get(kind).copied().unwrap_or(""), cells, rows,
+                        json!({"page":page,"row":index+1}));
                     index = end;
                     continue;
                 }
@@ -226,6 +266,20 @@ impl ProjectData {
     pub fn finish(self) -> Value {
         json!({"schema":"les.project-data.v1","fields":self.fields,"tables":self.tables,
             "projection_truncated":self.truncated})
+    }
+}
+
+fn same_pdf_columns(left: &[(f64, f64)], right: &[(f64, f64)]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|((a, b), (c, d))| {
+        (a - c).abs() <= 2. && (b - d).abs() <= 2.
+    })
+}
+
+fn pdf_group_band(header: &[(f64, f64)], row: &[(f64, f64)]) -> bool {
+    match (header.first(), header.last(), row) {
+        (Some((left, _)), Some((_, right)), [(a, b)]) =>
+            (left - a).abs() <= 2. && (right - b).abs() <= 2.,
+        _ => false,
     }
 }
 
@@ -395,9 +449,12 @@ fn observe_object(data: &mut ProjectData, object: &Value) {
         let cells = cells.iter().map(|cell| cell["text"].as_str().filter(|s| !s.is_empty())
             .map_or(Value::Null, |value| json!(value))).collect::<Vec<_>>();
         let title = row["table_name"].as_str().or_else(|| row["title"].as_str()).unwrap_or("");
-        if let Some(kind) = table_kind(title, &headers) {
+        let kind = table_kind(title, &headers).or_else(||
+            matches!(row["method"].as_str(), Some("native" | "table_block" | "table_definition"))
+                .then_some("cad_table"));
+        if let Some(kind) = kind {
             let locator = json!({"native_id":object["native_id"],"row":row["row"],"table":row["table_handle"]});
-            let table_source = json!({"table":row["table_handle"],"sheet":object["drawing_sheet"]["name"],
+            let table_source = json!({"table":row["table_handle"],"handle":row["table_handle"],"sheet":object["drawing_sheet"]["name"],
                 "method":row["method"]});
             data.table(kind,title,&headers,std::iter::once((locator,cells)),table_source);
         }
@@ -451,6 +508,7 @@ pub fn table_label(kind: &str) -> Option<&'static str> {
         "room_schedule" => "Экспликация помещений",
         "specification" => "Спецификация",
         "calculation_table" => "Расчётная таблица",
+        "cad_table" => "Таблица DWG",
         _ => return None,
     })
 }
@@ -496,6 +554,27 @@ pub fn from_text(text: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_specification_crosses_a_verified_merged_band_without_mixing_grids() {
+        let columns = [(0., 10.), (10., 50.), (50., 70.), (70., 90.)];
+        let row = |cells: &[&str], columns: &[(f64, f64)]| PdfGridRow {
+            cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+            columns: columns.to_vec(),
+        };
+        let grid = [
+            row(&["Поз.", "Наименование", "Ед.", "Количество, шт."], &columns),
+            row(&["Подраздел"], &[(0., 90.)]),
+            row(&["1", "Датчик", "шт.", "2"], &columns),
+            row(&["2", "Чужая сетка", "шт.", "7"], &[(0., 30.), (30., 50.), (50., 70.), (70., 90.)]),
+        ];
+        let mut data = ProjectData::default();
+        data.read_page(12, "Спецификация", &grid);
+        let data = data.finish();
+        let table = &data["tables"][0];
+        assert_eq!(table["kind"], "specification");
+        assert_eq!(table["rows"], json!([{"source":{"page":12,"row":3},"cells":["1","Датчик","шт.","2"]}]));
+    }
 
     #[test]
     fn keeps_pdf_physical_page_separate_from_sheet_and_rejects_unscoped_address() {
