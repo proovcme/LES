@@ -19,7 +19,7 @@
 | Метрика | Значение |
 | --- | --- |
 | Python-файлов под git | 479 |
-| Строк Python | 96960 |
+| Строк Python | 97167 |
 | PRODUCT_REACHABLE | 100 |
 | TEST_OR_TOOL_ONLY | 373 |
 | DORMANT_CANDIDATE | 6 |
@@ -82,7 +82,7 @@
 
 | Файл | Строк | Почему только кандидат |
 | --- | --- | --- |
-| docs/acceptance/forest-search-probe-984.py | 102 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
+| docs/acceptance/forest-search-probe-984.py | 309 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 | docs/acceptance/search-coverage-970/probe.py | 52 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 | forest/tests/native_browser_journey.py | 113 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |
 | forest/tools/les-embed.py | 200 | Нет доказанного статического пути; проверить dynamic/subprocess/external use |

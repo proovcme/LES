@@ -46,5 +46,7 @@ Qdrant 1.18 и локальная Ollama с `qwen3-embedding:0.6b`, назнач
 и локально доступной моделью `qwen3-embedding:0.6b`:
 
 ```sh
-python -m pytest -s -q docs/acceptance/forest-search-probe-984.py
+python -m pytest -s -q docs/acceptance/forest-search-probe-984.py::test_small_corpus
 ```
+
+[Расширенный прогон по документации](forest-search-scale-984/README.md).
