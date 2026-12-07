@@ -255,7 +255,7 @@ fn catalog_file(state: &AppState, id: i64, match_revision: bool) -> Result<(Path
     Ok((path, ext, indexed_stamp))
 }
 
-fn source_stamp(path: &Path) -> std::io::Result<(u64, i64, u32)> {
+pub(crate) fn source_stamp(path: &Path) -> std::io::Result<(u64, i64, u32)> {
     let meta = std::fs::metadata(path)?;
     let modified = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     Ok((meta.len(), modified.as_secs() as i64, modified.subsec_nanos()))
@@ -265,32 +265,12 @@ async fn api_file_project_data(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let reader = state.readers.project_data.ok_or_else(|| {
-        (StatusCode::NOT_IMPLEMENTED, "Читалка проектных данных недоступна.".to_string())
-    })?;
-    let (path, _, expected) = catalog_file(&state, id, true).map_err(|status| {
-        (status, "Оригинал недоступен или изменился. Обновите каталог и выберите файл снова.".to_string())
-    })?;
-    let data = tokio::task::spawn_blocking(move || {
-        if source_stamp(&path).ok() != Some(expected) {
-            return Err(conflict("Оригинал изменился. Обновите каталог и выберите файл снова."));
-        }
-        let value = reader(&path).map_err(|code| {
-            let (status, detail) = match code.as_str() {
-                "DOCUMENT_CONVERT_UNSUPPORTED" => (StatusCode::UNPROCESSABLE_ENTITY, "Формат не поддерживает чтение проектных данных."),
-                "NO_SEARCHABLE_TEXT" => (StatusCode::UNPROCESSABLE_ENTITY, "В прочитанной части файла нет текста."),
-                "SOURCE_CHANGED_DURING_INDEXING" => (StatusCode::CONFLICT, "Оригинал изменился во время чтения."),
-                "WORKER_TIMEOUT" => (StatusCode::SERVICE_UNAVAILABLE, "Чтение заняло слишком много времени."),
-                _ => (StatusCode::SERVICE_UNAVAILABLE, "Не удалось прочитать проектные данные из оригинала."),
-            };
-            (status, detail.to_string())
-        })?;
-        if source_stamp(&path).ok() != Some(expected) {
-            return Err(conflict("Оригинал изменился во время чтения. Повторите запрос."));
-        }
-        Ok(Json(value))
-    }).await.map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "Чтение прервано.".to_string()))??;
-    Ok(data)
+    let Json(detail) = api_file_detail(State(state), AxumPath(id))
+        .await
+        .map_err(|status| (status, "Карточка недоступна.".to_string()))?;
+    detail.project_data.map(Json).ok_or_else(|| {
+        (StatusCode::NOT_FOUND, "В индексе нет проектных данных для файла.".to_string())
+    })
 }
 
 #[derive(serde::Serialize, Deserialize)]

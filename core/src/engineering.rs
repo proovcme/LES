@@ -377,7 +377,8 @@ pub(crate) fn native_dwg_search_content(decoded: &Value) -> Result<Value> {
         }
     }
     let details = &decoded["coverage"]["details"];
-    Ok(json!({"text":text,"engineering_coverage":{
+    let project_data = crate::project_data::engineering_objects(objects.iter().copied());
+    Ok(json!({"text":text,"project_data":project_data,"engineering_coverage":{
         "records_read":objects.len(),"records_indexed":indexed,
         "records_omitted":details["records_omitted_by_index_limit"].as_u64(),
         "reader_reported_gaps":details["reader_reported_gaps"] == true,
@@ -476,6 +477,10 @@ mod tests {
         }
         assert!(text.len() <= 512 * 1024);
         assert!(!text.contains("Сохранённые координаты DWG"));
+        let layout = &value["project_data"]["fields"][0];
+        assert_eq!(layout["kind"], "layout_name");
+        assert_eq!(layout["value"], "Лист 204");
+        assert_eq!(layout["source"]["native_id"], "101");
         let coverage = &value["engineering_coverage"];
         assert_eq!(coverage["records_omitted"], 13);
         assert_eq!(coverage["records_read"], 104);

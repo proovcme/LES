@@ -87,7 +87,7 @@ fn owned_typed(cell: &Data) -> Result<Value> {
         _ => json!(owned(cell)?),
     })
 }
-fn xlsx(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
+fn xlsx(bytes: &[u8], limit: u32, capture: bool, folder: bool) -> Result<Vec<Sheet>> {
     super::archive(bytes)?;
     let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
     let sheets = book.sheets_metadata().to_vec();
@@ -96,10 +96,8 @@ fn xlsx(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
     }
     let mut output = Vec::new();
     let mut retained = 0;
-    for sheet in sheets {
-        if sheet.typ != SheetType::WorkSheet {
-            continue;
-        }
+    let sheets = sheets.into_iter().filter(|sheet| sheet.typ == SheetType::WorkSheet);
+    for sheet in sheets.take(if folder { 20 } else { 512 }) {
         let mut reader = book
             .worksheet_cells_reader(&sheet.name)
             .map_err(|_| INVALID)?;
@@ -127,6 +125,9 @@ fn xlsx(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
             content_end = Some(content_end.map_or((row, col), |(r, c)| (r.max(row), c.max(col))));
             if !capture && row > limit {
                 continue;
+            }
+            if folder && !rows.contains_key(&row) && rows.len() >= limit as usize {
+                break;
             }
             let missing = cell.formula.is_some() && matches!(cell.value, DataRef::Empty);
             if missing {
@@ -171,7 +172,7 @@ fn xlsx(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
     }
     Ok(output)
 }
-fn xls(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
+fn xls(bytes: &[u8], limit: u32, capture: bool, folder: bool) -> Result<Vec<Sheet>> {
     let mut book = Xls::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
     let sheets = book.sheets_metadata().to_vec();
     if sheets.len() > 512 {
@@ -179,10 +180,8 @@ fn xls(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
     }
     let mut output = Vec::new();
     let mut retained = 0;
-    for sheet in sheets {
-        if sheet.typ != SheetType::WorkSheet {
-            continue;
-        }
+    let sheets = sheets.into_iter().filter(|sheet| sheet.typ == SheetType::WorkSheet);
+    for sheet in sheets.take(if folder { 20 } else { 512 }) {
         let range = book.worksheet_range(&sheet.name).map_err(|_| INVALID)?;
         let (last_row, last_col) = range.end().unwrap_or((0, 0));
         dimensions(last_row, last_col)?;
@@ -192,6 +191,9 @@ fn xls(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
             let (start_row, start_col) = range.start().unwrap_or((0, 0));
             let row = start_row + r as u32;
             if !capture && row > limit {
+                break;
+            }
+            if folder && !rows.contains_key(&row) && rows.len() >= limit as usize {
                 break;
             }
             let col = start_col as usize + c;
@@ -227,7 +229,7 @@ fn xls(bytes: &[u8], limit: u32, capture: bool) -> Result<Vec<Sheet>> {
     Ok(output)
 }
 
-fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<Vec<Sheet>> {
+fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<(Vec<Sheet>, String)> {
     let text = if let Some(text) = request["decoded_text"].as_str() {
         if request["decoded_sha256"].as_str() != Some(crate::sha256_hex(bytes).as_str()) {
             return Err("SOURCE_CHANGED_DURING_INDEXING");
@@ -245,7 +247,10 @@ fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<Vec<Shee
     {
         return Err("DOCUMENT_BINARY_TEXT");
     }
-    let delimiter = match request["delimiter"].as_str().unwrap_or(",") {
+    let folder = request["view"] == "folder";
+    let ragged = folder || request["allow_ragged"] == true;
+    let delimiter = match request["delimiter"].as_str()
+        .unwrap_or_else(|| if folder { csv_delimiter(&text) } else { "," }) {
         "," => ',',
         ";" => ';',
         "\t" => '\t',
@@ -299,7 +304,7 @@ fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<Vec<Shee
                 continue;
             }
             if let Some(width) = width {
-                if row.len() > width && request["allow_ragged"] != true {
+                if row.len() > width && !ragged {
                     return Err("CSV_ROW_WIDTH_INVALID");
                 }
             } else {
@@ -323,21 +328,28 @@ fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<Vec<Shee
     if count <= limit && (!row.is_empty() || !cell.is_empty() || closed) {
         row.push(cell);
         if row.len() > 512
-            || width.is_some_and(|w| row.len() > w && request["allow_ragged"] != true)
+            || width.is_some_and(|w| row.len() > w && !ragged)
         {
             return Err("CSV_ROW_WIDTH_INVALID");
         }
         rows.insert(count, row);
         count += 1;
     }
-    Ok(vec![Sheet {
+    let columns = if folder {
+        rows.values().map(Vec::len).max().unwrap_or(0)
+    } else {
+        width.unwrap_or(0)
+    };
+    let remaining = chars.peek().is_some();
+    let sheets = vec![Sheet {
         name: name.into(),
         rows,
-        total: count + u32::from(chars.peek().is_some()),
-        columns: width.unwrap_or(0),
+        total: count + u32::from(remaining),
+        columns,
         missing_formula_cache: None,
         typed_rows: BTreeMap::new(),
-    }])
+    }];
+    Ok((sheets, if folder { text } else { String::new() }))
 }
 
 fn setting(request: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<usize> {
@@ -474,32 +486,62 @@ fn render(sheet: &Sheet, request: &Value, limit: usize, csv: bool) -> Result<(St
     ))
 }
 pub(super) fn read(bytes: &[u8], suffix: &str, path: &Path, request: &Value) -> Result<Value> {
-    let limit = setting(request, "read_rows", 2000, 1, 20_000)?;
+    let folder = request["view"] == "folder";
+    let limit = if folder { 400 } else { setting(request, "read_rows", 2000, 1, 20_000)? };
     let capture = match request["view"].as_str().unwrap_or("markdown") {
         "markdown" => false,
-        "tables" => true,
+        "tables" | "folder" => true,
         _ => return Err("SPREADSHEET_SETTINGS_INVALID"),
     };
+    let mut text = String::new();
     let sheets = match suffix {
         "xlsx" | "xlsm" if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) => {
-            xls(bytes, limit as u32, capture)?
+            xls(bytes, limit as u32, capture, folder)?
         }
-        "xls" if bytes.starts_with(b"PK\x03\x04") => xlsx(bytes, limit as u32, capture)?,
-        "xlsx" | "xlsm" => xlsx(bytes, limit as u32, capture)?,
-        "xls" => xls(bytes, limit as u32, capture)?,
-        "csv" => csv(
-            bytes,
-            path.file_stem().and_then(|s| s.to_str()).unwrap_or("CSV"),
-            request,
-            limit as u32,
-        )?,
+        "xls" if bytes.starts_with(b"PK\x03\x04") => xlsx(bytes, limit as u32, capture, folder)?,
+        "xlsx" | "xlsm" => xlsx(bytes, limit as u32, capture, folder)?,
+        "xls" => xls(bytes, limit as u32, capture, folder)?,
+        "csv" => {
+            let (sheets, mut original_text) = csv(
+                bytes,
+                path.file_stem().and_then(|s| s.to_str()).unwrap_or("CSV"),
+                request,
+                limit as u32 - u32::from(folder),
+            )?;
+            let mut end = original_text.len().min(256 * 1024);
+            while !original_text.is_char_boundary(end) {
+                end -= 1;
+            }
+            original_text.truncate(end);
+            text = original_text;
+            sheets
+        }
         _ => return Err(INVALID),
     };
     if capture {
         let mut tables = Vec::new();
         for mut sheet in sheets {
+            if folder && suffix != "csv" && text.len() < 160_000 {
+                text.push_str(&sheet.name);
+                text.push('\n');
+                for row in sheet.rows.values() {
+                    for cell in row.iter().take(30).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                        text.push_str(cell);
+                        text.push(' ');
+                    }
+                    text.push('\n');
+                    if text.len() >= 160_000 {
+                        let mut end = 160_000;
+                        while !text.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        text.truncate(end);
+                        break;
+                    }
+                }
+            }
             // Structured ingestion must never publish only a navigation window.
-            if suffix == "csv" && sheet.total as usize > limit + 1 {
+            if !folder && suffix == "csv" && sheet.total as usize > limit + 1 {
                 return Err("SPREADSHEET_LIMIT");
             }
             if suffix == "csv" {
@@ -549,7 +591,7 @@ pub(super) fn read(bytes: &[u8], suffix: &str, path: &Path, request: &Value) -> 
             }
         }
         return Ok(
-            json!({"text":"","sheets":tables,"extractor":"les.spreadsheet-tables.v1","formula_values":"saved_only"}),
+            json!({"text":text,"sheets":tables,"extractor":"les.spreadsheet-tables.v1","formula_values":"saved_only"}),
         );
     }
     let mut parts = Vec::new();
@@ -570,8 +612,7 @@ pub(super) fn read(bytes: &[u8], suffix: &str, path: &Path, request: &Value) -> 
         json!({"text":parts.join("\n\n"),"sheets":metadata,"extractor":"les.spreadsheet-navigation.v1","formula_values":if suffix=="csv" {"not_applicable"} else {"saved_only"}}),
     )
 }
-pub(super) fn snapshot_csv(bytes: &[u8]) -> Result<Value> {
-    let text = super::super::plain_text::decode(bytes).ok_or("DOCUMENT_ENCODING_REQUIRED")?;
+fn csv_delimiter(text: &str) -> &'static str {
     // Delimiters are syntax, not document semantics. Count only outside quoted fields.
     let mut counts = [0usize; 3];
     let mut quoted = false;
@@ -599,14 +640,19 @@ pub(super) fn snapshot_csv(bytes: &[u8]) -> Result<Value> {
             }
         }
     }
-    let delimiter = [",", ";", "\t"][if counts[1] > counts[0] && counts[1] >= counts[2] {
+    [",", ";", "\t"][if counts[1] > counts[0] && counts[1] >= counts[2] {
         1
     } else if counts[2] > counts[0] && counts[2] > counts[1] {
         2
     } else {
         0
-    }];
-    let sheets = csv(
+    }]
+}
+
+pub(super) fn snapshot_csv(bytes: &[u8]) -> Result<Value> {
+    let text = super::super::plain_text::decode(bytes).ok_or("DOCUMENT_ENCODING_REQUIRED")?;
+    let delimiter = csv_delimiter(&text);
+    let (sheets, _) = csv(
         bytes,
         "CSV",
         &json!({"delimiter":delimiter,"allow_ragged":true}),

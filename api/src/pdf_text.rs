@@ -40,7 +40,7 @@ fn page_text(
     pdf: &dyn PdfiumLibraryBindings,
     page: FPDF_PAGE,
     native_layout: bool,
-) -> Result<(String, Option<String>), &'static str> {
+) -> Result<(String, Option<layout::PageLayout>), &'static str> {
     // The page belongs to a live document in this single-threaded worker.
     let text = unsafe { pdf.FPDFText_LoadPage(page) };
     if text.is_null() {
@@ -275,7 +275,7 @@ fn read_pages(
                 }
                 projection.text
             } else {
-                native_view
+                native_view.map(layout::PageLayout::evidence_text)
             };
             if tables.is_some() {
                 if let Some(view) = &view {
@@ -494,7 +494,7 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
             read_page(pdf, document, options, parser_hash.as_deref(), ocr.as_ref())
         }
         Some("source_preview") => preview::render(pdf, document, options),
-        Some("folder_text") => folder_text(pdf, document),
+        Some("folder_text") => folder_text(pdf, document, options["project_data"] == true),
         _ => read_pages(
             pdf,
             document,
@@ -511,17 +511,25 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
     if let Some(hash) = parser_hash {
         les_core::pdf_source::verify(&mut input.file, &hash)?;
     }
-    result.map(|mut value| {
-        if !layout_state.is_null() {
-            value["pdf_table_projection_state"] = layout_state;
+    let mut value = result?;
+    if value["project_data"].is_object() {
+        let hash = les_core::pdf_source::fingerprint(&mut input.file)?;
+        let after = input.file.metadata().map_err(|_| "PDF_SOURCE_UNAVAILABLE")?;
+        if after.len() != metadata.len() || after.modified().ok() != metadata.modified().ok() {
+            return Err("SOURCE_CHANGED_DURING_INDEXING");
         }
-        value
-    })
+        value["project_data"]["source_sha256"] = json!(hash);
+    }
+    if !layout_state.is_null() {
+        value["pdf_table_projection_state"] = layout_state;
+    }
+    Ok(value)
 }
 
 fn folder_text(
     pdf: &dyn PdfiumLibraryBindings,
     document: FPDF_DOCUMENT,
+    project_data: bool,
 ) -> Result<Value, &'static str> {
     const TEXT_BYTES: usize = 2 * 1024 * 1024;
     let count = unsafe { pdf.FPDF_GetPageCount(document) };
@@ -531,15 +539,16 @@ fn folder_text(
 
     let mut text = String::new();
     let mut page_error = false;
+    let mut project = project_data.then(les_core::project_data::ProjectData::default);
     for index in 0..count {
         let page = unsafe { pdf.FPDF_LoadPage(document, index) };
         if page.is_null() {
             page_error = true;
             continue;
         }
-        let result = page_text(pdf, page, false);
+        let result = page_text(pdf, page, project_data);
         unsafe { pdf.FPDF_ClosePage(page) };
-        let Ok((value, _)) = result else {
+        let Ok((value, layout)) = result else {
             page_error = true;
             continue;
         };
@@ -547,15 +556,19 @@ fn folder_text(
             continue;
         }
         let available = TEXT_BYTES - text.len();
+        let mut end = available.min(value.len());
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(project) = &mut project {
+            let rows = layout.as_ref().filter(|_| end == value.len())
+                .map_or(&[] as &[Vec<String>], |layout| layout.rows.as_slice());
+            project.read_page(index as u64 + 1, &value[..end], rows);
+        }
+        text.push_str(&value[..end]);
         if value.len() >= available {
-            let mut end = available;
-            while !value.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.push_str(&value[..end]);
             break;
         }
-        text.push_str(&value);
         text.push('\n');
         if text.len() == TEXT_BYTES {
             break;
@@ -564,14 +577,29 @@ fn folder_text(
     if text.is_empty() && page_error {
         return Err("PDF_TEXT_UNAVAILABLE");
     }
-    Ok(json!({"text": text}))
+    let mut result = json!({"text": text});
+    if let Some(project) = project {
+        let data = project.finish();
+        if !les_core::project_data::is_empty(&data) {
+            result["project_data"] = data;
+        }
+    }
+    Ok(result)
 }
 
-pub(crate) fn read_folder_text(path: &Path) -> Result<String, ()> {
-    worker_source(json!({"kind":"folder_text","path":path}))
-        .ok()
-        .and_then(|value| value["text"].as_str().map(str::to_owned))
-        .ok_or(())
+pub(crate) fn read_folder_text(
+    path: &Path,
+    purpose: les_forest::FormatReadPurpose<'_>,
+) -> Result<les_forest::FormatText, ()> {
+    let index = matches!(purpose, les_forest::FormatReadPurpose::Index);
+    let request = |project| json!({"kind":"folder_text","path":path,"project_data":project});
+    let value = match worker_source(request(index)) {
+        Err(code) if index && matches!(code.as_str(), "WORKER_TIMEOUT" | "WORKER_EXITED") => {
+            worker_source(request(false))
+        }
+        value => value,
+    }.map_err(|_| ())?;
+    serde_json::from_value(value).map_err(|_| ())
 }
 
 fn read_page(
@@ -635,7 +663,7 @@ fn read_page(
             table_warning = projection.warning;
             projection.text
         } else {
-            native_view
+            native_view.map(layout::PageLayout::evidence_text)
         };
         let structured = view.is_some();
         let text = recognized.or(view).unwrap_or(raw);

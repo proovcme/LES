@@ -162,6 +162,8 @@ pub struct FileDetail {
     pub text_preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engineering_coverage: Option<EngineeringCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_data: Option<serde_json::Value>,
     pub versions: Vec<FileSibling>,
     pub duplicates: Vec<FileSibling>,
     pub neighbors: Vec<FileSibling>,

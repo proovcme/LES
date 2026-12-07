@@ -359,7 +359,9 @@ fn engineering(
         && request["folder_text_only"] == true
         && request["folder_dwg_search"] == true
     {
-        return crate::engineering::native_dwg_search_content(&decoded);
+        let mut result = crate::engineering::native_dwg_search_content(&decoded)?;
+        result["source_sha256"] = json!(hash);
+        return Ok(result);
     }
     let mut content = crate::engineering::native_content(
         path.file_name()

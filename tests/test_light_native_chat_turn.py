@@ -167,7 +167,7 @@ else:
     client.post(base + '/switch-root', json={'path': str(root)}).raise_for_status()
     wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
     hit = client.get(base + '/search', params={'q':'КОНТРОЛЬ'}).raise_for_status().json()['hits'][0]
-    project = client.get(base + f'/file/{hit["id"]}/project-data').raise_for_status().json()
+    project = client.get(base + f'/file/{hit["id"]}').raise_for_status().json()['project_data']
     assert project['fields'][0]['kind'] == 'project_address'
     assert project['fields'][0]['value'] == '12 Test Road'
     assert project['fields'][0]['source']['native_id'] == '20'

@@ -7,11 +7,33 @@ use geometry::{Glyph, Line, Matrix};
 const MOVE_TO: u32 = 2;
 const LINE_TO: u32 = 0;
 
+pub(super) struct PageLayout {
+    pub rows: Vec<Vec<String>>,
+    outside: String,
+}
+
+impl PageLayout {
+    pub(super) fn evidence_text(self) -> String {
+        let mut output = String::from("[Ячейки PDF]\n");
+        for row in self.rows.iter().filter(|row| row.iter().any(|cell| !cell.is_empty())) {
+            output.push('|');
+            output.push_str(&row.iter().map(|cell| cell.replace('|', "\\|"))
+                .collect::<Vec<_>>().join("|"));
+            output.push_str("|\n");
+        }
+        if !self.outside.is_empty() {
+            output.push_str("\n[Вне сетки: связи с ячейками неизвестны]\n");
+            output.push_str(&self.outside.replace('|', "\\|"));
+        }
+        output
+    }
+}
+
 pub(super) fn read(
     pdf: &dyn PdfiumLibraryBindings,
     page: FPDF_PAGE,
     text: FPDF_TEXTPAGE,
-) -> Option<String> {
+) -> Option<PageLayout> {
     let mut horizontal = Vec::new();
     let mut vertical = Vec::new();
     let mut count = 0;

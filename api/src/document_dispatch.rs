@@ -141,8 +141,8 @@ pub fn serve() -> Result<(), &'static str> {
         if docling {
             input["word_parser"] = json!("docling");
         }
-        input["conversion_cache"] = json!(true);
-        let value = les_core::convert_document_with_parts(&input, &|input, part| match part {
+        input["conversion_cache"] = json!(input["folder_text_only"] != true);
+        let mut value = les_core::convert_document_with_parts(&input, &|input, part| match part {
             _ if input["part_kind"] == "word_conversion_cache" => {
                 if let Some(bytes) = part {
                     let value: Value =
@@ -160,17 +160,32 @@ pub fn serve() -> Result<(), &'static str> {
             Some(bytes) => crate::document_media::read(input, bytes),
             None => external(input),
         })?;
-        if input["project_data"] == true {
-            let mut result = les_core::project_data::extract(&value);
-            result["source_sha256"] = value["source_sha256"].clone();
-            result["reader_coverage"] = value["metadata"]["engineering_origin"]["coverage"].clone();
-            return Ok(result);
-        }
-        if input["folder_dwg_search"] == true && value["engineering_coverage"].is_object() {
-            return Ok(value);
-        }
         if input["folder_text_only"] == true {
-            folder_text(value, input["folder_question"].as_str())
+            let project_data = if input["folder_project_data"] == true {
+                let mut data = value.get_mut("project_data").map(Value::take)
+                    .unwrap_or_else(|| les_core::project_data::extract(&value));
+                if !les_core::project_data::is_empty(&data) {
+                    data["source_sha256"] = value["source_sha256"].clone();
+                    data["reader_coverage"] = value["metadata"]["engineering_origin"]["coverage"]
+                        .as_object().map_or_else(|| value["engineering_coverage"].clone(), |coverage| json!(coverage));
+                    Some(data)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut projected = if input["folder_dwg_search"] == true
+                && value["engineering_coverage"].is_object()
+            {
+                value
+            } else {
+                folder_text(value, input["folder_question"].as_str())?
+            };
+            if let Some(data) = project_data {
+                projected["project_data"] = data;
+            }
+            Ok(projected)
         } else {
             Ok(value)
         }

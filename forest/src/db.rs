@@ -59,6 +59,7 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
             text_len INTEGER NOT NULL DEFAULT 0,
             snippet_preview TEXT NOT NULL DEFAULT '',
             engineering_coverage TEXT,
+            project_data TEXT,
             mtime_ns INTEGER NOT NULL DEFAULT 0
         );
 
@@ -111,6 +112,14 @@ pub fn init_db(db_path: &Path) -> Result<Connection> {
     )?;
     if !has_coverage {
         conn.execute("ALTER TABLE files ADD COLUMN engineering_coverage TEXT", [])?;
+    }
+    let has_project_data = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'project_data')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_project_data {
+        conn.execute("ALTER TABLE files ADD COLUMN project_data TEXT", [])?;
     }
     Ok(conn)
 }
@@ -220,6 +229,7 @@ pub struct TextBatchItem {
     pub preview: String,
     pub engineering_coverage: Option<EngineeringCoverage>,
     pub engineering_excerpt: Option<crate::model::EngineeringExcerpt>,
+    pub project_data: Option<serde_json::Value>,
 }
 
 pub fn update_text_batch<'a>(
@@ -230,7 +240,7 @@ pub fn update_text_batch<'a>(
     {
         let mut stmt_file = tx.prepare(
             "UPDATE files SET text_status = ?1, text_len = ?2, snippet_preview = ?3,
-                engineering_coverage = ?4 WHERE id = ?5",
+                engineering_coverage = ?4, project_data = ?5 WHERE id = ?6",
         )?;
         let mut stmt_fts_del = tx.prepare("DELETE FROM files_fts WHERE rowid = ?1")?;
         let mut stmt_fts_ins = tx.prepare(
@@ -241,11 +251,14 @@ pub fn update_text_batch<'a>(
         for item in items {
             let coverage = item.engineering_coverage.as_ref().map(serde_json::to_string)
                 .transpose().map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            let project_data = item.project_data.as_ref().map(serde_json::to_string)
+                .transpose().map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
             stmt_file.execute(params![
                 item.status,
                 item.content.len() as i64,
                 item.preview,
                 coverage,
+                project_data,
                 item.id
             ])?;
             stmt_fts_del.execute(params![item.id])?;
@@ -297,12 +310,14 @@ pub struct PendingFile {
     pub species: String,
     pub ext: String,
     pub dwg_duplicate_hash: Option<String>,
+    pub stamp: (u64, i64, u32),
 }
 
 pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<PendingFile>> {
     let mut stmt = conn.prepare(
         "SELECT id, path, name, rel_path, grove, species, ext,
-                CASE WHEN ext = 'dwg' AND dup_count > 1 THEN hash END AS dwg_duplicate_hash
+                CASE WHEN ext = 'dwg' AND dup_count > 1 THEN hash END AS dwg_duplicate_hash,
+                size, mtime, mtime_ns
          FROM files WHERE text_status = ?1 ORDER BY size, dwg_duplicate_hash, id",
     )?;
     let rows = stmt.query_map(params![status], |r| {
@@ -315,6 +330,7 @@ pub fn load_pending_by_status(conn: &Connection, status: &str) -> Result<Vec<Pen
             species: r.get(5)?,
             ext: r.get(6)?,
             dwg_duplicate_hash: r.get(7)?,
+            stamp: (r.get::<_, i64>(8)? as u64, r.get(9)?, r.get(10)?),
         })
     })?;
     let mut out = Vec::new();
@@ -834,11 +850,11 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
         return Ok(None);
     };
 
-    let (text_preview, coverage): (String, Option<String>) = conn.query_row(
-        "SELECT coalesce(substr(t.content, 1, 6000), ''), f.engineering_coverage
+    let (text_preview, coverage, project_data): (String, Option<String>, Option<String>) = conn.query_row(
+        "SELECT coalesce(substr(t.content, 1, 6000), ''), f.engineering_coverage, f.project_data
          FROM files f LEFT JOIN files_fts t ON t.rowid = f.id WHERE f.id = ?1",
         params![id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let engineering_coverage = coverage.and_then(|value| serde_json::from_str(&value).ok());
 
@@ -919,6 +935,7 @@ pub fn load_file_detail(conn: &Connection, id: i64) -> Result<Option<FileDetail>
         file,
         text_preview,
         engineering_coverage,
+        project_data: project_data.and_then(|data| serde_json::from_str(&data).ok()),
         versions,
         duplicates,
         neighbors,

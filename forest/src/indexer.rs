@@ -554,7 +554,20 @@ pub fn run_full_index(
         if is_stale() {
             return;
         }
-        let with_vector = |pf: &PendingFile, item: TextBatchItem| {
+        let with_vector = |pf: &PendingFile, mut item: TextBatchItem| {
+            if item.project_data.is_some()
+                && crate::api::source_stamp(Path::new(&pf.path)).ok() != Some(pf.stamp)
+            {
+                item = TextBatchItem {
+                    id: pf.id,
+                    status: "error",
+                    content: String::new(),
+                    preview: String::new(),
+                    engineering_coverage: None,
+                    engineering_excerpt: None,
+                    project_data: None,
+                };
+            }
             let vec = (!item.content.is_empty()).then(|| {
                 embed_document(&pf.name, &pf.rel_path, &pf.grove, &pf.species, &item.content)
             });
@@ -563,7 +576,8 @@ pub fn run_full_index(
         // The native format worker owns one session. Parallel submissions to it
         // spend their per-file timeout waiting behind unrelated drawings.
         let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
-            .partition(|file| readers.format_worker(&file.ext).is_some());
+            .partition(|file| readers.format_worker(&file.ext).is_some()
+                || readers.office_reader(&file.ext).is_some());
         let mut results: Vec<_> = parallel.into_par_iter().map(|pf| {
             with_vector(pf, extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers))
         }).collect();
@@ -865,6 +879,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 content: String::new(),
                                 preview: String::new(),
                                 engineering_coverage: None,
+                                project_data: None,
                                 engineering_excerpt: None,
                             },
                             None,
@@ -880,6 +895,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 content: capped,
                                 preview,
                                 engineering_coverage: None,
+                                project_data: None,
                                 engineering_excerpt: None,
                             },
                             Some(vec),
@@ -901,6 +917,7 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                     content: String::new(),
                     preview: String::new(),
                     engineering_coverage: None,
+                    project_data: None,
                     engineering_excerpt: None,
                 },
                 None,
@@ -1290,6 +1307,22 @@ fn extract_text(
         if let Some(read) = readers.format_worker(ext) {
             return read(path, purpose);
         }
+        if ext == "pdf" {
+            if let Some(read) = readers.pdf {
+                return read(path, purpose);
+            }
+        }
+        // A structured reader supplies both views on a normal index pass.
+        // Preserve the plain-text catalog for files outside its supported shape.
+        if matches!(purpose, crate::FormatReadPurpose::Index) {
+            if let Some(read) = readers.office_reader(ext) {
+                if let Ok(value) = read(path, purpose) {
+                    if !value.text.trim().is_empty() {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
         let text = match ext {
             "dwg" => engineering::extract_dwg(path),
             "dxf" => engineering::extract_dxf(path),
@@ -1299,15 +1332,20 @@ fn extract_text(
             "doc" => Err(()),
             "pptx" => extract_pptx_text(path),
             "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => extract_excel_text(path, ext),
-            "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
+            "pdf" => extract_pdf_text(path),
             _ => extract_plain_text(path),
         }?;
-        Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None })
+        let project_data = if matches!(purpose, crate::FormatReadPurpose::Index) && matches!(ext, "txt" | "md") {
+            readers.text_project_data.and_then(|read| read(&text))
+        } else {
+            None
+        };
+        Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None, project_data })
     })
     .unwrap_or(Err(()));
 
     match extracted {
-        Ok(crate::FormatText { text, engineering_coverage, engineering_excerpt }) => {
+        Ok(crate::FormatText { text, engineering_coverage, engineering_excerpt, project_data }) => {
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 TextBatchItem {
@@ -1316,6 +1354,7 @@ fn extract_text(
                     content: String::new(),
                     preview: String::new(),
                     engineering_coverage,
+                    project_data,
                     engineering_excerpt,
                 }
             } else {
@@ -1334,6 +1373,7 @@ fn extract_text(
                     content: capped,
                     preview,
                     engineering_coverage,
+                    project_data,
                     engineering_excerpt,
                 }
             }
@@ -1344,6 +1384,7 @@ fn extract_text(
             content: String::new(),
             preview: String::new(),
             engineering_coverage: None,
+            project_data: None,
             engineering_excerpt: None,
         },
     }
@@ -1549,7 +1590,7 @@ mod tests {
         fn saved_text(path: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             READS.fetch_add(1, Ordering::SeqCst);
             let text = std::fs::read_to_string(path).map_err(|_| ())?;
-            Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None })
+            Ok(crate::FormatText { text, engineering_coverage: None, engineering_excerpt: None, project_data: None })
         }
 
         let directory = std::env::temp_dir().join(format!("les-duplicate-dwg-{}", std::process::id()));
@@ -1596,6 +1637,7 @@ mod tests {
                     records_read: 10, records_indexed: 8, records_omitted: Some(5),
                     reader_reported_gaps: false, reader_stop: None, text_truncated: true,
                 }),
+                project_data: None,
             })
         }
 

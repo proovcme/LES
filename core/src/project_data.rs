@@ -9,7 +9,7 @@ const MAX_CELL_CHARS: usize = 1024;
 const MAX_PROJECTION_BYTES: usize = 256 * 1024;
 
 #[derive(Default)]
-struct ProjectData {
+pub struct ProjectData {
     fields: Vec<Value>,
     tables: Vec<Value>,
     rows: usize,
@@ -88,7 +88,7 @@ pub fn table_kind(title: &str, headers: &[String]) -> Option<&'static str> {
         Some("room_schedule")
     } else if any(|s| s.starts_with("расчетная ") || s.starts_with("расчетный ")) {
         Some("calculation_table")
-    } else if quantity && unit && name {
+    } else if quantity && unit && (name || any(|s| matches!(s, "item" | "description" | "name"))) {
         Some("specification")
     } else {
         None
@@ -194,7 +194,36 @@ impl ProjectData {
         }
     }
 
-    fn finish(self) -> Value {
+    pub fn read_page(&mut self, page: u64, text: &str, grid: &[Vec<String>]) {
+        extract_text(text, self, Some(page));
+        let mut index = 0;
+        while let Some(cells) = grid.get(index) {
+            if let [label, value] = cells.as_slice() {
+                self.field(label, &json!(value), json!({"page":page,"row":index+1,"column":2}));
+            }
+            if let Some(kind) = table_kind("", cells) {
+                let start = index + 1;
+                let end = start + grid[start..].iter().take_while(|row| {
+                    row.len() == cells.len() && row.iter().any(|cell| !cell.trim().is_empty())
+                        && table_kind("", row).is_none()
+                }).count();
+                if end > start {
+                    let rows = (start..end).map(|row| {
+                        let values = grid[row].iter().map(|cell| {
+                            if cell.is_empty() { Value::Null } else { json!(cell) }
+                        }).collect();
+                        (json!({"page":page,"row":row+1}), values)
+                    });
+                    self.table(kind, "", cells, rows, json!({"page":page,"row":index+1}));
+                    index = end;
+                    continue;
+                }
+            }
+            index += 1;
+        }
+    }
+
+    pub fn finish(self) -> Value {
         json!({"schema":"les.project-data.v1","fields":self.fields,"tables":self.tables,
             "projection_truncated":self.truncated})
     }
@@ -216,15 +245,15 @@ fn page_marker(line: &str) -> Option<u64> {
     page.split_whitespace().next()?.parse().ok()
 }
 
-fn extract_text(input: &str, out: &mut ProjectData) {
+fn extract_text(input: &str, out: &mut ProjectData, physical_page: Option<u64>) {
     let lines: Vec<_> = input.lines().collect();
-    let mut page = None;
+    let mut page = physical_page;
     let mut heading = "";
     let mut index = 0;
     while let Some(line) = lines.get(index).map(|line| line.trim()) {
         let locator = json!({"page":page,"line":index+1});
         if let Some(number) = page_marker(line) {
-            page = Some(number);
+            page = physical_page.or(Some(number));
             heading = "";
             index += 1;
             continue;
@@ -316,8 +345,7 @@ fn extract_sheet(sheet: &Value, out: &mut ProjectData) {
     }
 }
 
-pub(crate) fn engineering_object(object: &Value) -> Value {
-    let mut data = ProjectData::default();
+fn observe_object(data: &mut ProjectData, object: &Value) {
     let source = json!({"section":object["section"],"native_id":object["native_id"],
         "handle":object["identifiers"]["handle"],"element_id":object["identifiers"]["element_id"]});
     let properties = &object["properties"];
@@ -373,6 +401,17 @@ pub(crate) fn engineering_object(object: &Value) -> Value {
                 "method":row["method"]});
             data.table(kind,title,&headers,std::iter::once((locator,cells)),table_source);
         }
+    }
+}
+
+pub(crate) fn engineering_object(object: &Value) -> Value {
+    engineering_objects(std::iter::once(object))
+}
+
+pub(crate) fn engineering_objects<'a>(objects: impl IntoIterator<Item = &'a Value>) -> Value {
+    let mut data = ProjectData::default();
+    for object in objects {
+        observe_object(&mut data, object);
     }
     data.finish()
 }
@@ -443,14 +482,14 @@ pub fn extract(document: &Value) -> Value {
             extract_sheet(sheet, &mut data);
         }
     } else if let Some(text) = document["text"].as_str() {
-        extract_text(text, &mut data);
+        extract_text(text, &mut data, None);
     }
     data.finish()
 }
 
 pub fn from_text(text: &str) -> Value {
     let mut data = ProjectData::default();
-    extract_text(text, &mut data);
+    extract_text(text, &mut data, None);
     data.finish()
 }
 

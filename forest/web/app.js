@@ -347,10 +347,15 @@ async function selectFile(id) {
   const activeRow = document.querySelector(`#table-body tr[data-id="${id}"]`);
   if (activeRow) activeRow.classList.add('selected');
 
+  await loadInspector(id);
+}
+
+async function loadInspector(id, pendingFile = null) {
   const res = await fetch(`api/file/${id}`);
   if (!res.ok) return;
   const detail = await res.json();
   if (state.selectedId !== id) return;
+  if (pendingFile && (state.selectedFile !== pendingFile || els.inspector.classList.contains('hidden'))) return;
   state.selectedFile = detail.file;
   renderInspector(detail);
 }
@@ -364,11 +369,10 @@ function renderInspector(detail) {
   els.inspName.textContent = f.name;
   els.inspPath.textContent = f.rel_path === f.name ? '' : f.rel_path;
   els.inspOpen.textContent = engineering ? 'Открыть оригинал' : 'Открыть';
-  document.getElementById('insp-project').classList.toggle('hidden',
-    !embedded || !['dwg', 'rvt', 'ifc', 'pdf', 'doc', 'docx', 'xlsx', 'xlsm', 'xls', 'csv', 'md', 'txt'].includes(f.ext));
-  document.getElementById('insp-project-read').disabled = false;
-  document.getElementById('insp-project-status').textContent = '';
-  document.getElementById('insp-project-result').replaceChildren();
+  const project = detail.project_data;
+  document.getElementById('insp-project').classList.toggle('hidden', !project);
+  document.getElementById('insp-project-status').hidden = !project?.projection_truncated;
+  document.getElementById('insp-project-result').innerHTML = project ? renderProjectData(project) : '';
 
   const statusLabels = {
     indexed: 'Текст в индексе',
@@ -608,6 +612,10 @@ async function pollStatus() {
     } else if ((st.phase === 'ocr' && lastPhase === 'extracting') || (st.phase === 'embedding' && lastPhase === 'ocr')) {
       await loadForest();
     }
+    if (st.phase !== lastPhase && ['ocr', 'embedding', 'ready'].includes(st.phase)
+        && state.selectedFile?.text_status === 'pending' && !els.inspector.classList.contains('hidden')) {
+      await loadInspector(state.selectedFile.id, state.selectedFile);
+    }
     lastPhase = st.phase;
 
     if (st.phase !== 'ready' && st.phase !== 'error') {
@@ -752,31 +760,6 @@ function renderProjectData(data) {
   return (fields.length ? `<ul>${fields.join('')}</ul>` : '') + tables.join('');
 }
 
-document.getElementById('insp-project-read').addEventListener('click', async (event) => {
-  const file = state.selectedFile;
-  if (!file) return;
-  const button = event.currentTarget;
-  const status = document.getElementById('insp-project-status');
-  const result = document.getElementById('insp-project-result');
-  button.disabled = true;
-  status.textContent = 'Читаю проектные данные из оригинала…';
-  result.replaceChildren();
-  try {
-    const response = await fetch(`api/file/${file.id}/project-data`);
-    if (!response.ok) throw new Error(await response.text() || 'Не удалось прочитать оригинал.');
-    const data = await response.json();
-    if (state.selectedFile !== file) return;
-    result.innerHTML = renderProjectData(data);
-    status.textContent = result.hasChildNodes()
-      ? 'Показаны данные из прочитанной части оригинала.'
-      : 'В прочитанной части оригинала не найдено явно подписанных проектных данных.';
-    if (data.projection_truncated) status.textContent += ' Достигнут предел данных карточки.';
-  } catch (error) {
-    if (state.selectedFile === file) status.textContent = error.message || 'Не удалось прочитать оригинал.';
-  } finally {
-    if (state.selectedFile === file) button.disabled = false;
-  }
-});
 if (els.inspAiSummary) {
   els.inspAiSummary.addEventListener('click', async () => {
     const id = state.selectedId;
@@ -1101,11 +1084,15 @@ document.getElementById('index-hide')?.addEventListener('click', () => {
   indexPanel.classList.add('hidden');
 });
 document.getElementById('index-reindex')?.addEventListener('click', async () => {
+  const res = await fetch('api/reindex', { method: 'POST' });
+  if (!res.ok) return;
   userToggledIndexPanel = false;
   indexPanel.classList.remove('hidden');
+  state.selectedId = null;
+  state.selectedFile = null;
+  els.inspector.classList.add('hidden');
   state.forestLoaded = false;
   lastPhase = '';
-  await fetch('api/reindex', { method: 'POST' });
   pollStatus();
 });
 

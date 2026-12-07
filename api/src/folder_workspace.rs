@@ -12,19 +12,9 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
-fn read_project_data(path: &Path) -> Result<serde_json::Value, String> {
-    let program = std::env::current_exe().map_err(|_| "DOCUMENT_WORKER_UNAVAILABLE")?;
-    let request = json!({
-        "schema":"les.worker-host.v1","program":program,"directory":program.parent(),
-        "args":["--serve-document-formats"],"context":"les.format-dispatch.v1","timeout_ms":120_000,
-        "input":{"schema":"les.document-convert.v1","path":path,"view":"tables","project_data":true}
-    });
-    let mut reply = les_core::run_native_documents(&request).map_err(str::to_owned)?;
-    if reply["result"]["status"] != "completed" {
-        return Err(reply["result"]["code"].as_str().or_else(|| reply["code"].as_str())
-            .unwrap_or("DOCUMENT_READ_FAILED").to_owned());
-    }
-    Ok(reply["result"]["value"].take())
+fn project_data_from_index_text(text: &str) -> Option<serde_json::Value> {
+    let data = les_core::project_data::from_text(text);
+    (!les_core::project_data::is_empty(&data)).then_some(data)
 }
 
 pub(crate) fn read_document_text(
@@ -32,16 +22,24 @@ pub(crate) fn read_document_text(
     purpose: les_forest::FormatReadPurpose<'_>,
 ) -> Result<les_forest::FormatText, ()> {
     let program = std::env::current_exe().map_err(|_| ())?;
-    let dwg = path
+    let extension = path
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"));
-    let rvt = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("rvt"));
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let dwg = extension == "dwg";
     let mut input = json!({"schema":"les.document-convert.v1","path":path,"folder_text_only":true});
     match purpose {
-        les_forest::FormatReadPurpose::Index if dwg => input["folder_dwg_search"] = json!(true),
-        les_forest::FormatReadPurpose::Original(question) if dwg || rvt => {
+        les_forest::FormatReadPurpose::Index => {
+            input["folder_project_data"] = json!(true);
+            if dwg {
+                input["folder_dwg_search"] = json!(true);
+            }
+            if matches!(extension.as_str(), "xlsx" | "xlsm" | "xls" | "csv") {
+                input["view"] = json!("folder");
+            }
+        }
+        les_forest::FormatReadPurpose::Original(question) if dwg || extension == "rvt" => {
             input["folder_question"] = json!(question);
         }
         _ => {}
@@ -112,13 +110,14 @@ pub fn routes(context: Arc<Context>) -> Router {
                     let readers = les_forest::DocumentReaders {
                         pdf: std::env::var_os("LES_NATIVE_PDFIUM")
                             .filter(|path| Path::new(path).is_file())
-                            .map(|_| crate::pdf_text::read_folder_text as les_forest::TextReader),
+                            .map(|_| crate::pdf_text::read_folder_text as les_forest::FormatReader),
                         dwg: engineering("read-data.mjs"),
                         rvt: engineering(crate::engineering_readers::rvt_name()),
                         ifc: engineering("node_modules/web-ifc/web-ifc-node.wasm"),
                         legacy_word: cfg!(windows)
                             .then_some(read_document_text as les_forest::FormatReader),
-                        project_data: Some(read_project_data),
+                        office: Some(read_document_text),
+                        text_project_data: Some(project_data_from_index_text),
                     };
                     let workspace = les_forest::workspace_with_readers(
                         empty,

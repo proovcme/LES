@@ -984,10 +984,11 @@ def folder_pdfium(monkeypatch):
     monkeypatch.setenv('LES_NATIVE_PDFIUM', str(library))
 
 
-def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, gateway):
+def test_folder_index_saves_project_data_with_pdf_pages_and_table_rows(folder_pdfium, gateway):
     from docx import Document
     from openpyxl import Workbook
     from tests.pdf_fixtures import write_pdf
+    from tests.test_light_native_pdf_layout import grid
 
     client, _, directory = gateway
     root = directory / 'Project fixture'
@@ -996,6 +997,7 @@ def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, 
         b'BT /F1 11 Tf 20 270 Td (Project address: 12 Test Road) Tj 0 -18 Td (Sheet number: FP-02) Tj ET',
         b'BT /F1 11 Tf 20 270 Td (Sheet title: Pump room section) Tj ET',
     ])
+    grid(root / 'equipment.pdf')
     word = Document()
     word.add_paragraph('Адрес: абонентский адрес')
     word.add_paragraph('Наименование объекта: Контрольная модель')
@@ -1019,6 +1021,8 @@ def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, 
         sheet.append(headers)
         sheet.append(values)
     book.save(root / 'register.xlsx')
+    (root / 'specification.csv').write_text('Наименование;Количество;Ед. изм.\nДатчик;0;шт.\n', encoding='utf-8')
+    (root / 'notes.txt').write_text('Шифр проекта: П-12\n', encoding='utf-8')
 
     base = '/folders/api'
     client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
@@ -1026,7 +1030,7 @@ def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, 
     ids = {file['name']:file['id'] for file in client.get(base + '/search').raise_for_status().json()['hits']}
 
     def project(name):
-        return client.get(f'{base}/file/{ids[name]}/project-data').raise_for_status().json()
+        return client.get(f'{base}/file/{ids[name]}').raise_for_status().json()['project_data']
 
     drawing = project(pdf.name)
     assert drawing['source_sha256'] == hashlib.sha256(pdf.read_bytes()).hexdigest()
@@ -1034,6 +1038,9 @@ def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, 
         ('project_address','12 Test Road',1), ('sheet_number','FP-02',1),
         ('sheet_title','Pump room section',2),
     ]
+    table = project('equipment.pdf')['tables'][0]
+    assert table['kind'] == 'specification'
+    assert table['rows'][0] == {'source':{'page':1,'row':2}, 'cells':['1','Alpha item','pcs','17.25']}
     rooms = project('rooms.docx')
     assert [field['kind'] for field in rooms['fields']] == ['project_name']
     assert rooms['tables'][0]['kind'] == 'room_schedule'
@@ -1047,8 +1054,24 @@ def test_folder_project_parser_keeps_pdf_pages_and_workbook_rows(folder_pdfium, 
     }
     assert workbook['tables'][2]['rows'][0]['cells'][1] == 0
     assert workbook['tables'][3]['rows'][0]['cells'][1] == {'formula_cache':'missing'}
-    pdf.write_bytes(b'changed original')
-    assert client.get(f'{base}/file/{ids[pdf.name]}/project-data').status_code == 409
+    csv = project('specification.csv')['tables'][0]
+    assert csv['kind'] == 'specification'
+    assert csv['rows'][0]['cells'] == ['Датчик', '0', 'шт.']
+    assert project('notes.txt')['fields'][0]['value'] == 'П-12'
+    for query, file in [('Pump room section', pdf.name), ('Тамбур', 'rooms.docx'),
+                        ('Клапан', 'register.xlsx'), ('Датчик', 'specification.csv')]:
+        hits = client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+        assert file in {hit['name'] for hit in hits}
+
+    pdf.unlink()
+    assert project(pdf.name) == drawing
+    assert client.get(f'{base}/file/{ids[pdf.name]}/project-data').raise_for_status().json() == drawing
+
+    write_pdf(pdf, [b'BT /F1 11 Tf 20 270 Td (Project address: 14 Test Road) Tj ET'])
+    client.post(base + '/reindex').raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    ids = {file['name']:file['id'] for file in client.get(base + '/search').raise_for_status().json()['hits']}
+    assert project(pdf.name)['fields'][0]['value'] == '14 Test Road'
 
 
 def test_folder_search_reads_late_pdf_pages_with_no_qdrant(folder_pdfium, gateway):

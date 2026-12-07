@@ -21,9 +21,7 @@ use crate::neural::NeuralEmbedder;
 use crate::rag_bridge::RagBridge;
 use crate::semantic::{NeuralIndex, VectorIndex};
 
-pub type TextReader = fn(&Path) -> Result<String, ()>;
 pub type FormatReader = fn(&Path, FormatReadPurpose<'_>) -> Result<FormatText, ()>;
-pub type ProjectDataReader = fn(&Path) -> Result<serde_json::Value, String>;
 pub use model::{EngineeringCoverage, EngineeringStop};
 pub use api::SelectedOriginal;
 
@@ -38,16 +36,18 @@ pub struct FormatText {
     pub text: String,
     pub engineering_coverage: Option<EngineeringCoverage>,
     pub engineering_excerpt: Option<model::EngineeringExcerpt>,
+    pub project_data: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct DocumentReaders {
-    pub pdf: Option<TextReader>,
+    pub pdf: Option<FormatReader>,
     pub dwg: Option<FormatReader>,
     pub rvt: Option<FormatReader>,
     pub ifc: Option<FormatReader>,
     pub legacy_word: Option<FormatReader>,
-    pub project_data: Option<ProjectDataReader>,
+    pub office: Option<FormatReader>,
+    pub text_project_data: Option<fn(&str) -> Option<serde_json::Value>>,
 }
 
 impl DocumentReaders {
@@ -62,6 +62,10 @@ impl DocumentReaders {
 
     fn format_worker(self, ext: &str) -> Option<FormatReader> {
         if ext == "doc" { self.legacy_word } else { self.engineering(ext) }
+    }
+
+    fn office_reader(self, ext: &str) -> Option<FormatReader> {
+        matches!(ext, "docx" | "xls" | "xlsx" | "xlsm" | "csv").then_some(self.office).flatten()
     }
 }
 
