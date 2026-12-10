@@ -426,9 +426,11 @@ fn grid<'a>(
         && rows.len() >= 3
         && rows[0].iter().flatten().count() == 1
         && rows[1].iter().filter(|column| !column.is_empty()).count() >= 2
-        && (merged_top() || rows[0].iter().flatten().any(|cell| {
-            les_core::project_data::table_kind(&plain(cell.raw), &[]).is_some()
-        }))
+        && (merged_top()
+            || rows[0]
+                .iter()
+                .flatten()
+                .any(|cell| les_core::project_data::table_kind(&plain(cell.raw), &[]).is_some()))
     {
         table_title = rows
             .remove(0)
@@ -736,7 +738,9 @@ pub(super) fn objects(
         if placed_blocks.contains(owner) {
             continue;
         }
-        let Some(entries) = by_owner.get(owner) else { continue };
+        let Some(entries) = by_owner.get(owner) else {
+            continue;
+        };
         let mut tables = grid_tables(owner, entries, &labels(entries), Some(block));
         if tables.len() != 1 {
             continue;
@@ -841,7 +845,10 @@ mod tests {
         );
         assert_eq!(definition_rows.len(), 2);
         assert_eq!(definition_rows[0]["native_id"], "PV");
-        assert_eq!(definition_rows[0]["dwg_table_row"]["method"], "table_definition");
+        assert_eq!(
+            definition_rows[0]["dwg_table_row"]["method"],
+            "table_definition"
+        );
         assert!(definition_rows[0]["drawing_sheet"].is_null());
     }
 

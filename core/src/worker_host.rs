@@ -331,8 +331,14 @@ fn run_in_with_session(
         .as_u64()
         .filter(|n| (100..=3_600_000).contains(n))
         .ok_or("WORKER_TIMEOUT_INVALID")?;
-    let key = serde_json::to_string(&json!([program, args, directory, request["context"], memory_limit]))
-        .map_err(|_| "WORKER_INPUT_INVALID")?;
+    let key = serde_json::to_string(&json!([
+        program,
+        args,
+        directory,
+        request["context"],
+        memory_limit
+    ]))
+    .map_err(|_| "WORKER_INPUT_INVALID")?;
     let deadline = Instant::now() + Duration::from_millis(timeout);
     let generation = GENERATION.load(Ordering::SeqCst);
     let pool = pool.get_or_init(|| {

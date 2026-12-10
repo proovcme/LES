@@ -264,8 +264,12 @@ fn read_pages(
             return Err("PDF_PAGE_UNAVAILABLE");
         }
         let result = (|| {
-            let (mut text, native_view) =
-                page_text(pdf, page, tables.is_none() && layout_warning.is_none(), false)?;
+            let (mut text, native_view) = page_text(
+                pdf,
+                page,
+                tables.is_none() && layout_warning.is_none(),
+                false,
+            )?;
             let view = if let Some(code) = layout_warning {
                 table_warnings.push(json!({"page":index+1,"code":code}));
                 None
@@ -501,7 +505,7 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
             read_page(pdf, document, options, parser_hash.as_deref(), ocr.as_ref())
         }
         Some("source_preview") => preview::render(pdf, document, options),
-        Some("folder_text") => folder_text(pdf, document, options["project_data"] == true, ocr.as_ref()),
+        Some("folder_text") => folder_text(pdf, document, options, ocr.as_ref()),
         _ => read_pages(
             pdf,
             document,
@@ -519,13 +523,24 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
         les_core::pdf_source::verify(&mut input.file, &hash)?;
     }
     let mut value = result?;
-    if value["project_data"].is_object() {
-        let hash = les_core::pdf_source::fingerprint(&mut input.file)?;
-        let after = input.file.metadata().map_err(|_| "PDF_SOURCE_UNAVAILABLE")?;
+    if options["kind"] == "folder_text" {
+        let hash = options["pages"]
+            .is_null()
+            .then(|| les_core::pdf_source::fingerprint(&mut input.file))
+            .transpose()?;
+        let after = input
+            .file
+            .metadata()
+            .map_err(|_| "PDF_SOURCE_UNAVAILABLE")?;
         if after.len() != metadata.len() || after.modified().ok() != metadata.modified().ok() {
             return Err("SOURCE_CHANGED_DURING_INDEXING");
         }
-        value["project_data"]["source_sha256"] = json!(hash);
+        if let Some(hash) = hash {
+            if value["project_data"].is_object() {
+                value["project_data"]["source_sha256"] = json!(&hash);
+            }
+            value["source_sha256"] = json!(hash);
+        }
     }
     if !layout_state.is_null() {
         value["pdf_table_projection_state"] = layout_state;
@@ -536,77 +551,106 @@ fn read(library: &Library, path: &Path, options: &Value) -> Result<Value, &'stat
 fn folder_text(
     pdf: &dyn PdfiumLibraryBindings,
     document: FPDF_DOCUMENT,
-    project_data: bool,
+    options: &Value,
     ocr: Option<&crate::pdf_ocr::Ocr<'_>>,
 ) -> Result<Value, &'static str> {
-    const TEXT_BYTES: usize = 2 * 1024 * 1024;
+    const TEXT_BYTES: usize = 4 * 1024 * 1024;
     let count = unsafe { pdf.FPDF_GetPageCount(document) };
     if !(0..=10_000).contains(&count) {
         return Err("PDF_PAGE_LIMIT");
     }
 
-    let mut text = String::new();
-    let mut page_error = false;
+    let project_data = options["project_data"] == true;
+    let followup = options["pages"].as_array();
+    let page_numbers: Vec<i32> = match followup {
+        None => (1..=count).collect(),
+        Some(pages) if pages.len() <= 24 => pages
+            .iter()
+            .map(|value| {
+                value
+                    .as_i64()
+                    .filter(|page| (1..=i64::from(count)).contains(page))
+                    .map(|page| page as i32)
+                    .ok_or("PDF_PAGE_OUT_OF_RANGE")
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("PDF_PAGE_LIMIT"),
+    };
+    let mut pages = Vec::new();
+    let mut deferred = Vec::new();
+    let mut failed_pages = 0;
+    let mut text_bytes = 0;
+    let mut text_truncated = false;
     let mut recognized_pages = 0;
     let mut ocr_attempts = 0;
-    let ocr_deadline = Instant::now() + Duration::from_secs(52);
+    let archived = options["archive_member"] == true;
+    let max_ocr_attempts = if archived { 1 } else { 24 };
+    let ocr_deadline = Instant::now() + Duration::from_secs(if archived { 5 } else { 52 });
     let mut project = project_data.then(les_core::project_data::ProjectData::default);
-    for index in 0..count {
-        let page = unsafe { pdf.FPDF_LoadPage(document, index) };
+    for number in page_numbers {
+        let page = unsafe { pdf.FPDF_LoadPage(document, number - 1) };
         if page.is_null() {
-            page_error = true;
+            failed_pages += 1;
             continue;
         }
         let result = page_text(pdf, page, project_data, project_data).map(|(mut value, layout)| {
-            if let Some(ocr) = ocr.filter(|_| ocr_attempts < 24 && Instant::now() < ocr_deadline) {
-                if value.chars().take(20).count() < 20
-                    && scan_objects(pdf, page, None, 0, value.is_empty()).unwrap_or(false)
-                {
-                    ocr_attempts += 1;
-                    if let Ok(Some(recognized)) = ocr.page(pdf, page) {
-                        if !recognized.trim().is_empty() && recognized.trim() != value.trim() {
-                            if !value.is_empty() {
-                                value.push('\n');
+            let scanned = value.chars().take(20).count() < 20
+                && scan_objects(pdf, page, None, 0, value.is_empty()).unwrap_or(false);
+            if scanned {
+                match ocr {
+                    Some(ocr)
+                        if ocr_attempts < max_ocr_attempts && Instant::now() < ocr_deadline =>
+                    {
+                        ocr_attempts += 1;
+                        match ocr.page(pdf, page) {
+                            Ok(Some(recognized)) if !recognized.trim().is_empty() => {
+                                if recognized.trim() != value.trim() {
+                                    if !value.is_empty() {
+                                        value.push('\n');
+                                    }
+                                    value.push_str(&recognized);
+                                }
+                                recognized_pages += 1;
                             }
-                            value.push_str(&recognized);
-                            recognized_pages += 1;
+                            _ => failed_pages += 1,
                         }
                     }
+                    _ => deferred.push(number),
                 }
             }
             (value, layout)
         });
         unsafe { pdf.FPDF_ClosePage(page) };
         let Ok((value, layout)) = result else {
-            page_error = true;
+            failed_pages += 1;
             continue;
         };
         if value.is_empty() {
             continue;
         }
-        let available = TEXT_BYTES - text.len();
+        let available = (TEXT_BYTES - text_bytes).saturating_sub(1);
         let mut end = available.min(value.len());
         while !value.is_char_boundary(end) {
             end -= 1;
         }
+        text_truncated |= end < value.len();
+        if end == 0 {
+            continue;
+        }
         if let Some(project) = &mut project {
-            let rows = layout.as_ref().filter(|_| end == value.len())
-                .map_or(&[] as &[les_core::project_data::PdfGridRow], |layout| layout.rows.as_slice());
-            project.read_page(index as u64 + 1, &value[..end], rows);
+            let rows = layout
+                .as_ref()
+                .filter(|_| end == value.len())
+                .map_or(&[] as &[les_core::project_data::PdfGridRow], |layout| {
+                    layout.rows.as_slice()
+                });
+            project.read_page(number as u64, &value[..end], rows);
         }
-        text.push_str(&value[..end]);
-        if value.len() >= available {
-            break;
-        }
-        text.push('\n');
-        if text.len() == TEXT_BYTES {
-            break;
-        }
+        text_bytes += end + 1;
+        pages.push((number as u32, value[..end].to_owned()));
     }
-    if text.is_empty() && page_error {
-        return Err("PDF_TEXT_UNAVAILABLE");
-    }
-    let mut result = json!({"text": text,"ocr":recognized_pages > 0});
+    let mut result = json!({"pages":pages,"deferred":deferred,"failed_pages":failed_pages,
+        "recognized_pages":recognized_pages,"text_truncated":text_truncated});
     if let Some(project) = project {
         let data = project.finish();
         if !les_core::project_data::is_empty(&data) {
@@ -621,18 +665,149 @@ pub(crate) fn read_folder_text(
     purpose: les_forest::FormatReadPurpose<'_>,
 ) -> Result<les_forest::FormatText, ()> {
     let index = matches!(purpose, les_forest::FormatReadPurpose::Index);
-    let request = |project, ocr: Option<&Value>| json!({"kind":"folder_text","path":path,"project_data":project,"ocr":ocr});
-    let ocr = crate::document_dispatch::configured_ocr(None).ok().map(|mut options| {
-        options["timeout_ms"] = json!(8_000);
-        options
-    });
-    let value = match worker_source(request(index, ocr.as_ref())) {
+    let archived = matches!(purpose, les_forest::FormatReadPurpose::ArchiveMember);
+    let request = |project, ocr: Option<&Value>| json!({"kind":"folder_text","path":path,"project_data":project,"ocr":ocr,"archive_member":archived});
+    let ocr = crate::document_dispatch::configured_ocr(None)
+        .ok()
+        .map(|mut options| {
+            options["timeout_ms"] = json!(if archived { 4_000 } else { 8_000 });
+            options
+        });
+    let read_pages = |pages: &[u32], hash: &str| {
+        let mut options = request(false, ocr.as_ref());
+        options["pages"] = json!(pages);
+        options["source_sha256"] = json!(hash);
+        worker_source(options)
+    };
+    let first = match purpose {
+        les_forest::FormatReadPurpose::PdfPages {
+            pages,
+            source_sha256,
+        } => read_pages(pages, source_sha256).map(|mut value| {
+            value["source_sha256"] = json!(source_sha256);
+            value
+        }),
+        _ => worker_source(request(index, ocr.as_ref())),
+    };
+    let first = match first {
         Err(code) if index && matches!(code.as_str(), "WORKER_TIMEOUT" | "WORKER_EXITED") => {
             worker_source(request(false, None))
         }
         value => value,
-    }.map_err(|_| ())?;
-    serde_json::from_value(value).map_err(|_| ())
+    }
+    .map_err(|_| ())?;
+    merge_folder_pdf_windows(first, index, ocr.is_some(), read_pages)
+}
+
+struct FolderPdfWindow {
+    pages: Vec<(u32, String)>,
+    deferred: Vec<u32>,
+    failed_pages: usize,
+    recognized_pages: usize,
+    text_truncated: bool,
+    source_sha256: Option<String>,
+    project_data: Option<Value>,
+}
+
+impl FolderPdfWindow {
+    fn parse(mut value: Value) -> Result<Self, ()> {
+        Ok(Self {
+            pages: serde_json::from_value(value["pages"].take()).map_err(|_| ())?,
+            deferred: serde_json::from_value(value["deferred"].take()).map_err(|_| ())?,
+            failed_pages: value["failed_pages"].as_u64().ok_or(())? as usize,
+            recognized_pages: value["recognized_pages"].as_u64().ok_or(())? as usize,
+            text_truncated: value["text_truncated"].as_bool().ok_or(())?,
+            source_sha256: value["source_sha256"].as_str().map(str::to_owned),
+            project_data: value.get_mut("project_data").map(Value::take),
+        })
+    }
+}
+
+fn merge_folder_pdf_windows(
+    first: Value,
+    index: bool,
+    ocr_available: bool,
+    mut read_window: impl FnMut(&[u32], &str) -> Result<Value, String>,
+) -> Result<les_forest::FormatText, ()> {
+    const TEXT_BYTES: usize = 4 * 1024 * 1024;
+    let first = FolderPdfWindow::parse(first)?;
+    let mut coverage = les_forest::PdfRead {
+        recognized_pages: first.recognized_pages,
+        failed_pages: first.failed_pages,
+        text_truncated: first.text_truncated,
+        source_sha256: first.source_sha256.clone(),
+        ..Default::default()
+    };
+    let mut pages: std::collections::BTreeMap<_, _> = first.pages.into_iter().collect();
+    let mut remaining = first.deferred;
+    let mut bytes: usize = pages.values().map(|text| text.len() + 1).sum();
+    let mut project_data = first.project_data;
+    if let Some(hash) = first.source_sha256.as_deref().filter(|_| ocr_available) {
+        let mut project =
+            index.then(|| les_core::project_data::ProjectData::resume_pdf(project_data.as_ref()));
+        // Keep the first pass usable and extend it with at most three bounded OCR windows.
+        for _ in 0..3 {
+            if remaining.is_empty() {
+                break;
+            }
+            let n = remaining.len().min(24);
+            let result = match read_window(&remaining[..n], hash) {
+                Ok(result) => result,
+                Err(code)
+                    if code == "PDF_REVISION_CHANGED"
+                        || code == "SOURCE_CHANGED_DURING_INDEXING" =>
+                {
+                    return Err(())
+                }
+                Err(_) => break,
+            };
+            let window = FolderPdfWindow::parse(result)?;
+            remaining.drain(..n);
+            if !window.deferred.is_empty() {
+                remaining.splice(..0, window.deferred);
+            }
+            coverage.recognized_pages += window.recognized_pages;
+            coverage.failed_pages += window.failed_pages;
+            coverage.text_truncated |= window.text_truncated;
+            for (page, value) in window.pages {
+                let old = pages.get(&page).map_or(0, |text| text.len() + 1);
+                let next = bytes - old + value.len() + 1;
+                if next > TEXT_BYTES {
+                    coverage.text_truncated = true;
+                    continue;
+                }
+                bytes = next;
+                if let Some(project) = &mut project {
+                    project.read_page(u64::from(page), &value, &[]);
+                }
+                pages.insert(page, value);
+            }
+        }
+        if let Some(project) = project {
+            let mut value = project.finish();
+            if !les_core::project_data::is_empty(&value) {
+                value["source_sha256"] = json!(hash);
+                project_data = Some(value);
+            }
+        }
+    }
+    coverage.deferred_pages = remaining.len();
+    let mut text = String::with_capacity(bytes);
+    for (page, content) in pages {
+        coverage.page_starts.push((page, text.len()));
+        text.push_str(&content);
+        text.push('\n');
+    }
+    Ok(les_forest::FormatText {
+        text,
+        ocr: coverage.recognized_pages > 0,
+        pdf: Some(coverage),
+        archive: None,
+        publication: None,
+        engineering_coverage: None,
+        engineering_excerpt: None,
+        project_data,
+    })
 }
 
 fn read_page(

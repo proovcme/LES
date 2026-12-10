@@ -47,6 +47,18 @@ impl Settings {
     pub(crate) fn get<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.values.get(key).map(String::as_str).unwrap_or(default)
     }
+
+    pub(crate) fn embedding_query(&self, query: &str) -> Result<String, &'static str> {
+        match self.get("RAG_QUERY_EMBEDDING_MODE", "raw-v1") {
+            "raw-v1" => Ok(query.into()),
+            "e5-retrieval-v1" => Ok(format!("query: {query}")),
+            "bge-retrieval-v1" => Ok(format!("Represent this sentence for searching relevant passages: {query}")),
+            "qwen-retrieval-v1" if self.get("LES_EMBED_PROFILE", "legacy") == "qwen" => {
+                Ok(format!("Instruct: Given a search query, retrieve relevant passages from the selected corpus\nQuery: {query}"))
+            }
+            _ => Err("QUERY_EMBEDDING_CONTRACT_INVALID"),
+        }
+    }
     pub(crate) fn core_values(&self) -> Value {
         // Credential values are never passed into a batch or its durable result.
         Value::Object(

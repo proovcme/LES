@@ -91,13 +91,14 @@ struct PlanRow {
 
 fn compute_full_assignments(
     conn: &Connection,
+    root: &Path,
 ) -> rusqlite::Result<(Vec<PlanFolder>, HashMap<String, Vec<(PlanRow, String)>>)> {
     let sem_groves = db::load_semantic_groves(conn)?;
     let mut stmt = conn.prepare(
         "SELECT id, path, rel_path, name, grove, size, mtime, dup_group, sx, sz
          FROM files ORDER BY id ASC",
     )?;
-    let rows: Vec<PlanRow> = stmt
+    let mut rows: Vec<PlanRow> = stmt
         .query_map([], |r| {
             Ok(PlanRow {
                 id: r.get(0)?,
@@ -113,6 +114,11 @@ fn compute_full_assignments(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    rows.retain_mut(|row| {
+        let Ok(relative) = Path::new(&row.path).strip_prefix(root) else { return false; };
+        row.rel_path = relative.to_string_lossy().into_owned();
+        true
+    });
 
     // Pick canonical original for each dup_group (shortest path depth, then newest mtime)
     let mut dup_best: HashMap<String, i64> = HashMap::new();
@@ -218,7 +224,7 @@ fn compute_full_assignments(
 }
 
 pub fn build_plan(conn: &Connection, root: &Path, revision: String) -> rusqlite::Result<OrganizePlan> {
-    let (folders, _) = compute_full_assignments(conn)?;
+    let (folders, _) = compute_full_assignments(conn, root)?;
     let total_files: usize = folders.iter().map(|f| f.count).sum();
     let dup_folder = folders.iter().find(|f| f.is_dup_bucket);
     let dup_files = dup_folder.map(|f| f.count).unwrap_or(0);
@@ -273,7 +279,7 @@ pub fn apply_plan(
     let mode = req.mode.as_str();
     let target = req.target_root.as_deref().filter(|s| !s.trim().is_empty())
         .map(PathBuf::from).unwrap_or_else(|| root.join("_ЛЕС_Раскладка"));
-    let (_, buckets) = compute_full_assignments(conn).map_err(|e| e.to_string())?;
+    let (_, buckets) = compute_full_assignments(conn, root).map_err(|e| e.to_string())?;
     if buckets.values().flatten().any(|(r, _)| !Path::new(&r.path).starts_with(root)) {
         return Err("Индекс принадлежит другой папке".into());
     }

@@ -124,9 +124,11 @@ def _verify_behavior(port):
     assert successful("GET", f"/api/workspace/sessions/{session}")["title"] == "Native contract chat"
     dataset = successful("POST", "/api/rag/datasets", {"name": "Native contract dataset"})
     assert dataset["id"] and dataset["name"] == "Native contract dataset"
-    reply = successful("POST", "/api/chat", {"session_id": session, "question": "/help"})
-    assert reply["answer"] and reply["history_id"] and reply["command"]["action"] == "help"
+    assert successful("GET", "/api/commands") == {"commands": []}
+    status, reply = _request(port, "POST", "/api/chat", {"session_id": session, "question": "/help"}, admitted=True)
+    assert status == 503 and reply["code"] == "ANSWER_MODEL_NOT_ASSIGNED" and reply["history_id"]
     history = successful("GET", f"/api/chat/history?session_id={session}")
+    assert history[-2]["text"] == "/help"
     assert history[-1]["history_id"] == reply["history_id"]
     assert successful("GET", "/api/mcp") == {"connections": []}
     assert successful("GET", "/api/model-connections") == {

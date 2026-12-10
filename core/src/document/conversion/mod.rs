@@ -3,6 +3,7 @@ pub(crate) mod mail;
 pub(crate) mod msg;
 mod pipeline;
 mod presentation;
+mod publications;
 mod spreadsheet;
 use serde_json::{json, Value};
 use std::{
@@ -25,7 +26,7 @@ pub(crate) fn supports_mail(path: &Path) -> bool {
 }
 pub(super) const EXTENSIONS: &[&str] = &[
     "xlsx", "xlsm", "xls", "csv", "pptx", "docx", "doc", "txt", "md", "json", "jsonl", "pdf",
-    "dwg", "rvt", "ifc",
+    "dwg", "rvt", "ifc", "epub", "fb2", "odt", "odp", "html", "htm",
 ];
 pub(crate) fn supports(path: &Path) -> bool {
     path.extension()
@@ -198,6 +199,10 @@ fn execute_inner(
         match suffix.as_str() {
             "eml" | "emlx" => mail::read(&bytes, suffix == "emlx")?,
             "msg" => msg::read(&bytes)?,
+            "epub" => publications::epub(&bytes)?,
+            "fb2" => publications::fb2(&bytes)?,
+            "odt" | "odp" => publications::odf(&bytes, &suffix)?,
+            "html" | "htm" => publications::html(&bytes)?,
             "pptx" if request["pipeline"] != "nodes" => presentation::read(&bytes)?,
             "pptx" => Value::Null,
             "docx" if full_docx => super::docx::convert(&bytes, request, external)?,
@@ -363,30 +368,31 @@ fn engineering(
         result["source_sha256"] = json!(hash);
         return Ok(result);
     }
-    if suffix == "rvt" && request["folder_text_only"] == true && request["folder_rvt_search"] == true {
+    if suffix == "rvt"
+        && request["folder_text_only"] == true
+        && request["folder_rvt_search"] == true
+    {
         return crate::engineering::native_rvt_search_content(
-            path.file_name().and_then(|name| name.to_str()).ok_or("DOCUMENT_PATH_INVALID")?,
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("DOCUMENT_PATH_INVALID")?,
             hash,
             &decoded,
         );
     }
-    let mut content = crate::engineering::native_content(
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .ok_or("DOCUMENT_PATH_INVALID")?,
-        hash,
-        &decoded,
-    )?;
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("DOCUMENT_PATH_INVALID")?;
     if let Some(question) = request["folder_question"]
         .as_str()
         .filter(|_| request["folder_text_only"] == true)
     {
-        if let Some(excerpt) =
-            crate::engineering::folder_evidence(&decoded, &content["engineering_cards"], question)
-        {
-            content["engineering_excerpt"] = excerpt;
-        }
+        return crate::engineering::native_folder_original_content(
+            filename, hash, &decoded, question,
+        );
     }
+    let mut content = crate::engineering::native_content(filename, hash, &decoded)?;
     if suffix == "rvt" {
         crate::engineering::rvt_inventory::save(request, hash, &decoded)?;
     }

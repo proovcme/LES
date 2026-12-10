@@ -74,7 +74,10 @@ pub(crate) const FORMULA_CACHE_MISSING: &str = "Формула без сохра
 
 pub(super) fn formula_cache_missing(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| {
-        fields.len() == 1 && fields.get("formula_cache").is_some_and(|state| state == "missing")
+        fields.len() == 1
+            && fields
+                .get("formula_cache")
+                .is_some_and(|state| state == "missing")
     })
 }
 

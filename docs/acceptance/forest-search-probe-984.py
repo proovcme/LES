@@ -6,6 +6,8 @@ import json
 import os
 import re
 import shutil
+import sqlite3
+import statistics
 import subprocess
 import time
 import httpx
@@ -14,7 +16,7 @@ from proxy.services.model_connection_contracts import (
     CapabilityName, CapabilityObservation, CapabilitySnapshot,
     CapabilityState, ConnectionLocality, ConnectionRole,
 )
-from tests.test_light_native_api import free_port, wait_for
+from tests.test_light_native_api import free_port, gateway, wait_for
 from tests.test_light_native_chat_turn import native_turn
 
 CORPUS = {
@@ -213,6 +215,96 @@ def wire_evidence(messages, sources):
 def matching_sources(expected, by_document):
     return sorted(name for name, quote in expected.items()
                   if any(normalized(quote) in text for text in by_document.get(name, [])))
+
+
+def local_metrics(rows):
+    result = {}
+    for kind in sorted({row['kind'] for row in rows}):
+        group = [row for row in rows if row['kind'] == kind]
+        ranks = [(row, {name:rank for rank, name in enumerate(row['hits'], 1)}) for row in group]
+        result[kind] = {'queries':len(group), 'median_ms':round(statistics.median(row['ms'] for row in group), 2)}
+        if kind == 'absent':
+            result[kind]['empty'] = sum(not row['hits'] for row in group)
+            result[kind]['no_literal_matches'] = sum(not row['literal'] for row in group)
+            continue
+        result[kind].update({
+            'recall@10':round(statistics.mean(len(row['expected'].keys() & ranks.keys()) / len(row['expected'])
+                                              for row, ranks in ranks), 4),
+            'mrr@10':round(statistics.mean(1 / min((ranks[name] for name in row['expected'] if name in ranks), default=float('inf'))
+                                           for row, ranks in ranks), 4),
+            'all_sources@10':sum(row['expected'].keys() <= ranks.keys() for row, ranks in ranks),
+            'all_quotes@3':sum(row['expected'].keys() <= set(row['quotes']) for row in group),
+        })
+    return result
+
+
+def local_weight_metrics(database, cases):
+    """Change only the field weights, on the same extracted SQLite text."""
+    output = {}
+    with sqlite3.connect(database) as db:
+        for weights in [(10,4,2,1), (3,1,1,1), (1,1,1,1), (0,0,0,1)]:
+            rows = []
+            for kind, question, expected in cases:
+                if kind not in {'exact', 'heading', 'clutter'}:
+                    continue
+                terms = re.findall(r'[^\W_]+(?:[-_][^\W_]+)*', question)
+                expression = ' AND '.join(f'"{term}"' + ('' if any(ch.isnumeric() for ch in term) else '*') for term in terms)
+                hits = db.execute('''SELECT rel_path FROM files_fts
+                    WHERE files_fts MATCH ? ORDER BY bm25(files_fts, ?, ?, ?, ?), rowid LIMIT 10''',
+                    (expression, *weights)).fetchall()
+                rows.append({'kind':kind, 'expected':expected, 'hits':[hit[0] for hit in hits], 'quotes':[], 'ms':0})
+            metrics = local_metrics(rows)
+            for group in metrics.values():
+                del group['all_quotes@3'], group['median_ms']
+            output[','.join(map(str, weights))] = metrics
+    return output
+
+
+def test_local_search_corpus(gateway, tmp_path):
+    """Compare builds by running the same ordinary folder API against each."""
+    client, _, directory = gateway
+    base = '/folders/api'
+    root = tmp_path / 'corpus'
+    docs = frozen_docs(root)
+    cases = cases_for(docs)
+    supplements = {
+        '0001.txt':'Паспорт установки. Теплопроизводительность 142 кВт. Марка КТ-17.',
+        '0002.txt':'Экспликация помещений насосной. Вентиляция корпуса НР-31.',
+        '0003.txt':'Клапаны вентиляции рассчитаны на давление 617 Па.',
+        'теплопроизводительность установки КТ-170.txt':'Устаревшая обложка без характеристик.',
+        'экспликация помещений насосной.txt':'Письмо отправителю о передаче проекта.',
+        'Копия копии финал.txt':'Комплект на проверку. Страница оставлена пустой.',
+    }
+    for name, body in supplements.items():
+        (root / name).write_text(body, encoding='utf-8')
+    cases.extend([
+        ('clutter', 'теплопроизводительность установки КТ-17', {'0001.txt':'142 кВт'}),
+        ('clutter', 'экспликация помещений насосной', {'0002.txt':'НР-31'}),
+        ('clutter', 'клапаны вентиляции давление', {'0003.txt':'617 Па'}),
+        ('typo', 'теплопроизвдительность', {'0001.txt':'142 кВт'}),
+        ('typo', 'экспликацыя помешений', {'0002.txt':'НР-31'}),
+        ('morphology', 'производительности теплоустановок', {'0001.txt':'142 кВт'}),
+        ('morphology', 'клапанов вентиляционных', {'0003.txt':'617 Па'}),
+    ])
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').raise_for_status().json()['phase'] == 'ready', timeout=60)
+    rows = []
+    for kind, question, expected in cases:
+        response, elapsed = duration(client.get, base + '/search', params={'q':question, 'limit':10})
+        hits = response.raise_for_status().json()['hits']
+        quotes = {}
+        if kind not in {'heading', 'absent'}:
+            for hit in hits[:3]:
+                answer = client.post(base + f'/file/{hit["id"]}/ask', json={'question':question}).raise_for_status().json()
+                quotes[hit['rel_path']] = [normalized(quote['text']) for quote in answer['citations']]
+        rows.append({'kind':kind, 'question':question, 'expected':expected, 'ms':elapsed,
+            'hits':[hit['rel_path'] for hit in hits], 'literal':any(hit['match_kind'] != 'semantic' for hit in hits),
+            'quotes':matching_sources(expected, quotes)})
+    summary = local_metrics(rows)
+    weights = local_weight_metrics(directory / 'state/storage/folder-workspace/index.sqlite', cases)
+    output = Path(os.environ.get('LES_SEARCH_MEASUREMENT', str(tmp_path / 'local-search.json')))
+    output.write_text(json.dumps({'summary':summary, 'weights':weights, 'cases':rows}, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps({'summary':summary, 'weights':weights}, ensure_ascii=False, indent=2))
 
 
 @pytest.mark.parametrize('native_turn', ['rag-small'], indirect=True)

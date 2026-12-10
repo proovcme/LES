@@ -132,6 +132,101 @@ fn source_scope(args: &Value, catalog: &Value) -> Result<Value> {
     Ok(scope)
 }
 
+async fn workspace_search(
+    context: Arc<Context>,
+    input: Value,
+    folder_access: bool,
+) -> Result<Value> {
+    let args = input.as_object().ok_or("TOOL_SCHEMA_INVALID")?;
+    if args
+        .keys()
+        .any(|key| !matches!(key.as_str(), "q" | "limit" | "dataset_id" | "folder_ids"))
+    {
+        return Err("TOOL_SCHEMA_INVALID".into());
+    }
+    let q = args
+        .get("q")
+        .and_then(Value::as_str)
+        .ok_or("TOOL_SCHEMA_INVALID")?
+        .trim();
+    let max = crate::folder_workspace::MAX_EVIDENCE_FILES;
+    let limit = args
+        .get("limit")
+        .map_or(Ok(max), |value| value.as_u64().ok_or("TOOL_SCHEMA_INVALID"))?;
+    let dataset = args
+        .get("dataset_id")
+        .map(|value| value.as_str().ok_or("TOOL_SCHEMA_INVALID"))
+        .transpose()?;
+    if q.is_empty() || q.chars().count() > 500 || !(1..=max).contains(&limit) {
+        return Err("TOOL_SCHEMA_INVALID".into());
+    }
+    if let Some(ids) = crate::folder_workspace::mcp::folder_ids(&input)? {
+        if !folder_access {
+            return Err("FOLDER_ADMIN_REQUIRED".into());
+        }
+        if dataset.is_some() {
+            return Err("TOOL_SCHEMA_INVALID".into());
+        }
+        let workspace = crate::folder_workspace::mcp::published_workspace(&context)?;
+        let selection = workspace.forest_selection(Some(&ids))?;
+        workspace.require_ready_forest(selection.revision())?;
+        let roots = selection.roots();
+        let value =
+            crate::folder_workspace::source_evidence(context.clone(), q, limit, Some(&roots))
+                .await?;
+        workspace.require_ready_forest(selection.revision())?;
+        return Ok(
+            json!({"schema":"les_tool_result_v1","tool":"search_workspace","status":"ok",
+            "result":{"folders":selection.folders(),"folder":value["result"]},"sources":value["sources"]}),
+        );
+    }
+    let library = |view| {
+        let context = context.clone();
+        let mut args = json!({"q":q,"view":view,"limit":limit});
+        if let Some(dataset) = dataset {
+            args["dataset_id"] = json!(dataset);
+        }
+        async move {
+            let owner = context.clone();
+            let (name, args, turn) = tokio::task::spawn_blocking(move || {
+                prepare(&owner, &json!({"tool":"search_sources","args":args}))
+            })
+            .await
+            .map_err(|_| "SOURCE_CATALOG_UNAVAILABLE")??;
+            sources::run_scoped(context, &turn, &name, args).await
+        }
+    };
+    let folder = async {
+        if !folder_access {
+            return Err("FOLDER_ADMIN_REQUIRED");
+        }
+        crate::folder_workspace::source_evidence(context.clone(), q, limit, None).await
+    };
+    let (catalog, indexed, folder) =
+        tokio::join!(library("documents"), library("passages"), folder);
+    let channels = [
+        ("folder", folder.map_err(str::to_owned)),
+        ("catalog", catalog.map_err(|error| error.code)),
+        ("indexed", indexed.map_err(|error| error.code)),
+    ];
+    let mut result = serde_json::Map::new();
+    let mut found = Vec::new();
+    for (name, channel) in channels {
+        let value = match channel {
+            Ok(value) => {
+                found.extend(value["sources"].as_array().into_iter().flatten().cloned());
+                value["result"].clone()
+            }
+            Err(code) => json!({"status":"unavailable","code":code}),
+        };
+        result.insert(name.into(), value);
+    }
+    Ok(
+        json!({"schema":"les_tool_result_v1","tool":"search_workspace","status":"ok",
+        "result":result,"sources":found}),
+    )
+}
+
 pub async fn handle(context: Arc<Context>, request: Request) -> Response {
     let public_tools = request.uri().path() == TOOLS_PATH;
     let cors = match crate::auth::authorize(&context, request.headers(), false).await {
@@ -155,10 +250,32 @@ pub async fn handle(context: Arc<Context>, request: Request) -> Response {
             .clone()
             .try_acquire_owned()
             .map_err(|_| "CHAT_SERVICE_BUSY")?;
+        let headers = request.headers().clone();
         let body = to_bytes(request.into_body(), 65536)
             .await
             .map_err(|_| "TOOL_SCHEMA_INVALID")?;
         let input: Value = serde_json::from_slice(&body).map_err(|_| "TOOL_SCHEMA_INVALID")?;
+        let tool = input["tool"].as_str().unwrap_or_default();
+        if tool == "search_workspace" || crate::folder_workspace::mcp::TOOLS.contains(&tool) {
+            let folder_access = crate::auth::authorize(&context, &headers, true)
+                .await
+                .is_ok_and(|rules| crate::auth::origin_allowed(&headers, &rules));
+            if tool != "search_workspace" {
+                return crate::folder_workspace::mcp::call(
+                    context.clone(),
+                    tool,
+                    input["args"].clone(),
+                    folder_access,
+                )
+                .await;
+            }
+            return tokio::time::timeout(
+                Duration::from_secs(90),
+                workspace_search(context.clone(), input["args"].clone(), folder_access),
+            )
+            .await
+            .map_err(|_| "TOOL_DEADLINE_EXCEEDED")?;
+        }
         if public_tools && matches!(input["tool"].as_str(), Some("web_search" | "web_read")) {
             let owner = context.clone();
             let checked = input.clone();
@@ -196,12 +313,19 @@ pub async fn handle(context: Arc<Context>, request: Request) -> Response {
                 "TOOL_SCHEMA_INVALID"
                 | "SOURCE_CONTINUATION_REVISION_REQUIRED"
                 | "SOURCE_CONTINUATION_VIEW_REQUIRED" => StatusCode::UNPROCESSABLE_ENTITY,
-                "TOOL_SCOPE_VIOLATION" | "TOOL_NOT_ALLOWED" => StatusCode::FORBIDDEN,
-                "SOURCE_DOCUMENT_NOT_FOUND" | "SOURCE_DOCUMENT_MISSING" => StatusCode::NOT_FOUND,
+                "TOOL_SCOPE_VIOLATION" | "TOOL_NOT_ALLOWED" | "FOLDER_ADMIN_REQUIRED" => {
+                    StatusCode::FORBIDDEN
+                }
+                "SOURCE_DOCUMENT_NOT_FOUND" | "SOURCE_DOCUMENT_MISSING" | "SOURCE_UNAVAILABLE" => {
+                    StatusCode::NOT_FOUND
+                }
                 "SOURCE_REVISION_CHANGED"
                 | "SOURCE_VIEW_CHANGED"
                 | "PDF_REVISION_CHANGED"
-                | "INDEX_CHANGED_DURING_SEARCH" => StatusCode::CONFLICT,
+                | "INDEX_CHANGED_DURING_SEARCH"
+                | "FOLDER_SOURCE_CHANGED"
+                | "FOLDER_SEARCH_SCOPE_CHANGED"
+                | "FOLDER_INDEX_NOT_READY" => StatusCode::CONFLICT,
                 _ => e.status,
             };
             crate::json_response(status, e.payload(), "rust.sources")

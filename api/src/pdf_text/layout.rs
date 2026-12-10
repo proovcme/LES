@@ -15,10 +15,19 @@ pub(super) struct PageLayout {
 impl PageLayout {
     pub(super) fn evidence_text(self) -> String {
         let mut output = String::from("[Ячейки PDF]\n");
-        for row in self.rows.iter().map(|row| &row.cells).filter(|row| row.iter().any(|cell| !cell.is_empty())) {
+        for row in self
+            .rows
+            .iter()
+            .map(|row| &row.cells)
+            .filter(|row| row.iter().any(|cell| !cell.is_empty()))
+        {
             output.push('|');
-            output.push_str(&row.iter().map(|cell| cell.replace('|', "\\|"))
-                .collect::<Vec<_>>().join("|"));
+            output.push_str(
+                &row.iter()
+                    .map(|cell| cell.replace('|', "\\|"))
+                    .collect::<Vec<_>>()
+                    .join("|"),
+            );
             output.push_str("|\n");
         }
         if !self.outside.is_empty() {
@@ -63,7 +72,9 @@ pub(super) fn read(
                 counts[turn as usize] += 1;
             }
         }
-        (1..=3).find(|turn| counts[*turn as usize] > n / 2).unwrap_or(0)
+        (1..=3)
+            .find(|turn| counts[*turn as usize] > n / 2)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -104,8 +115,13 @@ pub(super) fn read(
     if turns != 0 {
         (horizontal, vertical) = geometry::unrotate_grid(horizontal, vertical, turns);
     }
-    geometry::reflow(glyphs, horizontal, vertical)
-        .or_else(|| if turns != 0 { read(pdf, page, text, false) } else { None })
+    geometry::reflow(glyphs, horizontal, vertical).or_else(|| {
+        if turns != 0 {
+            read(pdf, page, text, false)
+        } else {
+            None
+        }
+    })
 }
 
 fn orthogonal_turn(angle: f32) -> Option<i32> {

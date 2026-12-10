@@ -392,9 +392,12 @@ fn rvt_page(
     for line in BufReader::new(File::open(output).map_err(|_| FAILED)?).lines() {
         let row: Value = serde_json::from_str(&line.map_err(|_| FAILED)?).map_err(|_| FAILED)?;
         returned += 1;
-        if let Some(object) = rvt_object(&row, classes, &summary["summary"]["parameter_definitions"])? {
-            if folder_index && serde_json::to_vec(&object).map_err(|_| FAILED)?.len()
-                > les_core::engineering::MAX_OBJECT_BYTES
+        if let Some(object) =
+            rvt_object(&row, classes, &summary["summary"]["parameter_definitions"])?
+        {
+            if folder_index
+                && serde_json::to_vec(&object).map_err(|_| FAILED)?.len()
+                    > les_core::engineering::MAX_OBJECT_BYTES
             {
                 omitted += 1;
             } else {
@@ -421,7 +424,10 @@ fn rvt_page(
         Some(next)
     };
     Ok(RvtPage {
-        objects, omitted, next, failed,
+        objects,
+        omitted,
+        next,
+        failed,
         incomplete: summary["status"] != "extracted_requires_review",
     })
 }
@@ -451,8 +457,17 @@ fn rvt(
         let page = json!({"mode":"records","projection":"compact","classes":classes.keys().collect::<Vec<_>>(),
             "offset":offset,"max_records":page_size,"page_bytes":16*1024*1024});
         fs::write(&request, page.to_string()).map_err(|_| FAILED)?;
-        let page = rvt_command(readers, original, &request, &output, page_deadline)
-            .and_then(|_| rvt_page(&output, &inventory["schema_sha256"], &classes, offset, page_size, folder_index));
+        let page =
+            rvt_command(readers, original, &request, &output, page_deadline).and_then(|_| {
+                rvt_page(
+                    &output,
+                    &inventory["schema_sha256"],
+                    &classes,
+                    offset,
+                    page_size,
+                    folder_index,
+                )
+            });
         let page = match page {
             Ok(page) => page,
             Err(code) => {
@@ -619,7 +634,9 @@ pub(crate) fn read(input: &Value, original: &Path, format: &str) -> Result<Value
             "Прочитаны сохранённые свойства и связи IFC. Геометрия и расчётные величины не вычислялись.",
         )
     } else {
-        let (objects, information) = rvt(readers, original, &scratch.0, deadline, input["folder_rvt_search"] == true)?;
+        let folder_read =
+            input["folder_rvt_search"] == true || input["folder_question"].is_string();
+        let (objects, information) = rvt(readers, original, &scratch.0, deadline, folder_read)?;
         ("rvt-rs/native", objects, information,
             "Прочитаны сохранённые данные выбранных классов. Виды и спецификации Revit не пересчитывались.")
     };

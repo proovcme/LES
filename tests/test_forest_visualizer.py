@@ -68,10 +68,12 @@ def test_search_lab_links_exact_workbook_row():
       globalThis.history = {replaceState() {}};
       const requests = [];
       globalThis.fetch = async (url, options)=>({ok:true, json:async ()=> {
-        if (url === '/api/light/library') return {datasets:[]};
+        if (url === '/api/light/library') return {datasets:[{id:'test',name:'Набор',chunk_count:1}]};
+        if (url === '/api/light/frontend') return {indexed_attachments:true};
         assert.equal(url, '/api/rag/sources/call');
         const requested = JSON.parse(options.body);
         requests.push(requested);
+        if (requested.args.view === 'documents') return {result:{documents:[]}};
         if (requested.args.doc_id === 'dwg') return {result:{total_fragments:1, next_offset:null, index_revision:'r1',
           passages:[{text:'Подпись на листе',source:{doc_id:'dwg',doc_name:'План.dwg',dataset_id:'test',
             model_locator:{coverage:{details:{records_omitted_by_index_limit:14}}}}}]}};
@@ -86,7 +88,8 @@ def test_search_lab_links_exact_workbook_row():
       fields.get('lab-question').value='строка 12';
       fields.get('lab-form').submit({preventDefault(){}});
       await new Promise(resolve=>setImmediate(resolve));
-      assert.deepEqual(requests[0],{tool:'search_sources',args:{q:'строка 12',view:'passages',limit:12,max_chars:9600}});
+      assert.deepEqual(requests.slice(0,2).map(request=>request.args.view),['documents','passages']);
+      assert.deepEqual(requests[1],{tool:'search_sources',args:{q:'строка 12',view:'passages',limit:6,max_chars:9600}});
       const [card] = fields.get('lab-results').children;
       const list = card.children.find(node => node.tag === 'ul');
       const anchor = list.children[0].children.find(node=>node.tag==='a');
@@ -94,7 +97,7 @@ def test_search_lab_links_exact_workbook_row():
       details.open=true;
       details.toggle();
       await new Promise(resolve=>setImmediate(resolve));
-      assert.deepEqual(requests[1],{tool:'read_source',args:{doc_id:'id',dataset_id:'test',view:'indexed',limit:8,max_chars:7200,source_sha256:hash}});
+      assert.deepEqual(requests[2],{tool:'read_source',args:{doc_id:'id',dataset_id:'test',view:'indexed',limit:8,max_chars:7200,source_sha256:hash}});
       assert.equal(details.children.find(node=>node.tag==='ul').children.length,1);
       assert.match(details.children.find(node=>node.tag==='p').textContent,/1 из 1 фрагментов для просмотра.*2/);
       const original = new URL(anchor.href, 'http://localhost');

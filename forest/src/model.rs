@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct SearchQuery {
     #[serde(default)]
     pub q: String,
@@ -12,6 +12,8 @@ pub struct SearchQuery {
     pub limit: Option<usize>,
     pub folder: Option<String>,
     pub topic: Option<String>,
+    pub manual_topic: Option<String>,
+    pub roots: Option<String>,
     pub min_size: Option<i64>,
     pub after: Option<i64>,
     pub before: Option<i64>,
@@ -87,9 +89,24 @@ pub struct ForestPayload {
     pub root: String,
     pub groves: Vec<GroveInfo>,
     pub semantic_groves: Vec<GroveInfo>,
+    pub manual_topics: Vec<TopicGroup>,
     pub trees: Vec<ForestCompactTree>,
     pub extent: f64,
     pub semantic_extent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopicGroup {
+    pub key: String,
+    pub label: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileAnnotations {
+    pub summary: String,
+    pub topics: Vec<String>,
+    pub suggested_topic: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,9 +179,14 @@ pub struct FileDetail {
     pub file: FileRecord,
     pub text_preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_read: Option<crate::PdfRead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_read: Option<crate::archive::ArchiveRead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engineering_coverage: Option<EngineeringCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_data: Option<serde_json::Value>,
+    pub annotations: FileAnnotations,
     pub versions: Vec<FileSibling>,
     pub duplicates: Vec<FileSibling>,
     pub neighbors: Vec<FileSibling>,
@@ -225,7 +247,7 @@ pub fn classify_species(ext: &str) -> &'static str {
     match ext {
         "pdf" => "pdf",
         "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "markdown" | "html" | "htm" | "epub"
-        | "eml" | "msg" | "log" | "tex" | "pages" => "text",
+        | "eml" | "msg" | "log" | "tex" | "pages" | "fb2" => "text",
         "xls" | "xlsx" | "xlsm" | "xlsb" | "ods" | "csv" | "tsv" | "numbers" | "parquet" => "table",
         "ppt" | "pptx" | "odp" | "key" => "slides",
         "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "svg" | "heic"
@@ -258,10 +280,19 @@ pub fn species_label(species: &str) -> &'static str {
     }
 }
 
+pub(crate) fn is_publication(ext: &str) -> bool {
+    matches!(ext, "pptx" | "epub" | "fb2" | "odt" | "odp" | "html" | "htm")
+}
+
 pub fn is_text_extractable(ext: &str) -> bool {
     matches!(
         ext,
         "pdf"
+            | "zip"
+            | "epub"
+            | "fb2"
+            | "odt"
+            | "odp"
             | "dwg"
             | "dxf"
             | "ifc"

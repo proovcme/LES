@@ -2,19 +2,14 @@ import { element, indexPreview, originalLink, passageCard, request, sourceTool }
 
 const byId = id => document.getElementById(id);
 const form = byId('lab-form');
-const sharedWorkspace = !!byId('indexed-results');
-const input = byId('lab-question') || byId('search-input');
-const dataset = byId('lab-dataset');
-const mode = byId('lab-mode');
+const resultsSection = byId('indexed-results');
+const folderHeading = byId('folder-results-heading');
+const input = byId('lab-question');
 const status = byId('lab-status');
 const results = byId('lab-results');
 const more = byId('lab-more');
-const submit = byId('lab-submit');
 const nameById = new Map();
 const groups = new Map();
-let current;
-let active;
-let emptyCatalog = false;
 
 function basename(name) {
   return String(name || 'Документ').split(/[\\/]/).at(-1);
@@ -41,15 +36,13 @@ function appendFile(file) {
   extra.hidden = true;
   card.append(extra);
   if (file.id) {
-    if ((document.body.dataset.nativeForest || sharedWorkspace) && file.dataset_id) {
+    if ((document.body.dataset.nativeForest || !form) && file.dataset_id) {
       const chat = element('a', 'Спросить по документу');
       chat.href = '/app/?' + new URLSearchParams({document: file.id, dataset: file.dataset_id});
       card.append(chat);
     }
-    if (current?.view === 'documents') {
-      const original = originalLink({ doc_id: file.id, dataset_id: file.dataset_id, doc_name: file.file_name }, 'Открыть оригинал');
-      if (original) card.append(original);
-    }
+    const original = originalLink({ doc_id: file.id, dataset_id: file.dataset_id, doc_name: file.file_name }, 'Открыть оригинал');
+    if (original) card.append(original);
     card.append(indexPreview({ docId: file.id, datasetId: file.dataset_id, sha: file.source_sha256, count: file.chunk_count }));
   }
   results.append(card);
@@ -58,100 +51,115 @@ function appendFile(file) {
   return group;
 }
 
-async function runSearch(next = false) {
-  if (emptyCatalog) return;
-  if (!next) {
-    const q = input.value.trim();
-    if (!q) { status.textContent = 'Введите слово, обозначение или описание.'; return; }
-    current = { q, datasetId: dataset.value, view: mode.value, offset: 0, revision: undefined, passages: 0 };
-    groups.clear();
-    results.replaceChildren();
-    const params = new URLSearchParams({ q, view: mode.value });
-    if (dataset.value) params.set('dataset', dataset.value);
-    if (sharedWorkspace) params.set('source', 'index');
-    history.replaceState(null, '', '?' + params);
-  }
-  const search = current;
-  if (!search) return;
-  active?.abort();
-  const controller = new AbortController();
-  active = controller;
-  more.hidden = true;
-  submit.disabled = true;
-  results.setAttribute('aria-busy', 'true');
-  status.textContent = 'Ищем…';
-  try {
-    const { result } = await sourceTool('search_sources', {
-      q: search.q, view: search.view, limit: 12, max_chars: 9600,
-      ...(search.datasetId ? { dataset_id: search.datasetId } : {}),
-      ...(search.offset ? { offset: search.offset } : {}),
-      ...(search.revision ? { index_revision: search.revision } : {}),
-    }, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]) });
-    if (controller.signal.aborted) return;
-    if (search.view === 'documents') {
-      for (const file of result.documents || []) appendFile(file);
-      status.textContent = result.total ? 'Найдено файлов: ' + result.total : 'Файлы с таким названием не найдены.';
-    } else {
-      for (const passage of result.passages || []) {
-        const source = passage.source || {};
-        const group = appendFile({ id: source.doc_id, dataset_id: source.dataset_id, file_name: source.doc_name, source_sha256: source.source_sha256 });
-        const card = passageCard(passage, search.q);
-        if (group.count++ === 0) {
-          group.snippets.append(card);
-        } else {
-          group.extraSnippets.append(card);
-          group.extraLabel.textContent = 'Другие совпадения · ' + (group.count - 1);
-          group.extra.hidden = false;
-        }
-        search.passages++;
-      }
-      status.textContent = search.passages
-        ? 'Документов: ' + groups.size + ' · фрагментов: ' + search.passages
-        : 'Совпадений в индексе не найдено.';
-    }
-    search.offset = result.next_offset;
-    search.revision = result.index_revision;
-    more.hidden = search.offset == null;
-  } catch (failure) {
-    if (controller.signal.aborted) return;
-    const changed = failure.code === 'INDEX_CHANGED_DURING_SEARCH';
-    status.textContent = changed ? 'Индекс обновился. Запустите поиск ещё раз.' : failure.message;
-  } finally {
-    if (active === controller) {
-      submit.disabled = false;
-      results.removeAttribute('aria-busy');
-    }
+function appendPassage(passage, query) {
+  const source = passage.source || {};
+  const group = appendFile({ id: source.doc_id, dataset_id: source.dataset_id, file_name: source.doc_name, source_sha256: source.source_sha256 });
+  const card = passageCard(passage, query);
+  if (group.count++ === 0) {
+    group.snippets.append(card);
+  } else {
+    group.extraSnippets.append(card);
+    group.extraLabel.textContent = 'Другие совпадения · ' + (group.count - 1);
+    group.extra.hidden = false;
   }
 }
 
-form.addEventListener('submit', event => { event.preventDefault(); void runSearch(); });
-more.addEventListener('click', () => void runSearch(true));
-
-const params = new URLSearchParams(location.search);
-if (!sharedWorkspace || params.has('q')) input.value = params.get('q') || '';
-mode.value = params.get('view') === 'documents' ? 'documents' : 'passages';
-try {
-  const [data, config] = await Promise.all([
-    request('/api/light/library'),
-    sharedWorkspace ? request('/api/light/frontend') : null,
+export async function searchLibrary(query, signal, linkedDataset) {
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]) };
+  groups.clear();
+  results.replaceChildren();
+  more.hidden = true;
+  resultsSection.hidden = true;
+  if (folderHeading) folderHeading.hidden = true;
+  const [library, config] = await Promise.all([
+    request('/api/light/library', options),
+    request('/api/light/frontend', options).catch(() => ({})),
   ]);
-  if (config && !config.indexed_attachments) {
-    mode.querySelector('option[value="passages"]').disabled = true;
-    mode.value = 'documents';
-    byId('index-availability').hidden = false;
+  if (signal.aborted) return;
+  if (!library.datasets?.length) {
+    if (status) status.textContent = 'В библиотеке пока нет наборов.';
+    return;
   }
-  for (const item of data.datasets || []) {
-    nameById.set(item.id, item.name || item.id);
-    dataset.add(new Option(item.name || item.id, item.id));
+  nameById.clear();
+  for (const item of library.datasets) nameById.set(item.id, item.name || item.id);
+  const datasetId = nameById.has(linkedDataset) ? linkedDataset : null;
+  byId('indexed-results-title').textContent = datasetId
+    ? 'В наборе «' + nameById.get(datasetId) + '»'
+    : 'В наборах ЛЕС';
+  const cursors = [{ view: 'documents' }];
+  if (config.indexed_attachments && library.datasets.some(item =>
+    (!datasetId || item.id === datasetId) && item.chunk_count > 0)) {
+    cursors.push({ view: 'passages' });
   }
-  emptyCatalog = !nameById.size;
-  if (emptyCatalog) {
-    status.textContent = 'В библиотеке пока нет наборов. Подключите папку в разделе «Данные» или выберите «Папка на диске».';
-    submit.disabled = true;
+
+  async function loadPage() {
+    more.hidden = true;
+    if (status) status.textContent = 'Ищем…';
+    let failed = false;
+    await Promise.allSettled(cursors.filter(cursor => !cursor.done).map(async cursor => {
+      try {
+        const { result } = await sourceTool('search_sources', {
+          q: query, view: cursor.view, limit: 6, max_chars: 9600,
+          ...(datasetId ? { dataset_id: datasetId } : {}),
+          ...(cursor.offset ? { offset: cursor.offset } : {}),
+          ...(cursor.revision ? { index_revision: cursor.revision } : {}),
+        }, { signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]) });
+        if (signal.aborted) return;
+        for (const file of result.documents || []) appendFile(file);
+        for (const passage of result.passages || []) appendPassage(passage, query);
+        cursor.offset = result.next_offset;
+        cursor.revision = result.index_revision;
+        cursor.done = cursor.offset == null;
+        resultsSection.hidden = groups.size === 0;
+        if (folderHeading) folderHeading.hidden = resultsSection.hidden;
+      } catch {
+        failed = true;
+        cursor.done = true;
+      }
+    }));
+    if (signal.aborted) return;
+    more.hidden = !cursors.some(cursor => !cursor.done);
+    if (status) status.textContent = groups.size ? '' : failed
+      ? 'Часть поиска по наборам недоступна.'
+      : 'Совпадений в наборах нет.';
   }
-  const selected = params.get('dataset');
-  if (nameById.has(selected)) dataset.value = selected;
-  if (!sharedWorkspace && input.value.trim()) void runSearch();
-} catch (failure) {
-  status.textContent = failure.message;
+
+  more.onclick = () => void loadPage();
+  await loadPage();
+}
+
+if (form) {
+  const params = new URLSearchParams(location.search);
+  const dataset = params.get('dataset');
+  let active;
+  let timer;
+
+  function runSearch() {
+    clearTimeout(timer);
+    active?.abort();
+    const query = input.value.trim();
+    if (!query) {
+      resultsSection.hidden = true;
+      status.textContent = '';
+      return;
+    }
+    active = new AbortController();
+    const { signal } = active;
+    const link = new URLSearchParams({ q: query });
+    if (dataset) link.set('dataset', dataset);
+    history.replaceState(null, '', '?' + link);
+    void searchLibrary(query, signal, dataset).catch(failure => {
+      if (!signal.aborted) status.textContent = failure.message;
+    });
+  }
+
+  form.addEventListener('submit', event => { event.preventDefault(); runSearch(); });
+  input.addEventListener('input', () => {
+    active?.abort();
+    clearTimeout(timer);
+    resultsSection.hidden = true;
+    timer = setTimeout(runSearch, 350);
+  });
+  input.value = params.get('q') || '';
+  if (input.value.trim()) runSearch();
 }

@@ -20,6 +20,7 @@ mod embedding_worker;
 mod engineering;
 mod engineering_readers;
 mod external_embed;
+mod folder_semantic;
 mod folder_workspace;
 mod frontend;
 mod history;
@@ -66,6 +67,8 @@ pub struct Context {
     pub upload_slots: Arc<tokio::sync::Semaphore>,
     pub upload_owner: tokio::sync::OnceCell<std::fs::File>,
     pub auth_policy: tokio::sync::OnceCell<auth::Policy>,
+    pub folder_workspace: tokio::sync::OnceCell<(les_forest::Workspace, Router)>,
+    folder_semantic_cache: Arc<tokio::sync::Mutex<folder_semantic::Cache>>,
     pub frontend: Option<frontend::Frontend>,
     pub local_model: Option<local_model::Bridge>,
     pub intake: Option<intake::Service>,
@@ -203,6 +206,19 @@ async fn dispatch(State(context): State<Arc<Context>>, request: Request) -> Resp
         return attachments::handle_public(context, request).await;
     }
     if let Some(frontend) = &context.frontend {
+        if request.uri().path() == "/qdrant-visualizer/search.html"
+            && matches!(
+                *request.method(),
+                axum::http::Method::GET | axum::http::Method::HEAD
+            )
+            && auth::authorize(&context, request.headers(), true)
+                .await
+                .is_ok()
+        {
+            if let Some(response) = self::frontend::forest_search_link(&request) {
+                return response;
+            }
+        }
         if let Some(response) = frontend
             .serve(&request)
             .or_else(|| self::frontend::forest(&request))
@@ -388,6 +404,8 @@ fn configuration() -> Result<(std::net::SocketAddr, Context), &'static str> {
             upload_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             upload_owner: tokio::sync::OnceCell::new(),
             auth_policy,
+            folder_workspace: tokio::sync::OnceCell::new(),
+            folder_semantic_cache: Arc::default(),
             frontend,
             local_model,
             intake,
@@ -506,6 +524,7 @@ fn main() {
             mail::recover(&context.state_root);
             let context = Arc::new(context);
             pdf_ocr::cleanup(&context.state_root);
+            tokio::spawn(folder_workspace::resume(context.clone()));
             tokio::spawn(mail::schedule(context.clone()));
             tokio::spawn(conversation::resume(context.clone()));
             let background = context.clone();

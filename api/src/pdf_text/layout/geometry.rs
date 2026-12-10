@@ -58,14 +58,20 @@ pub(super) fn line(a: (f64, f64), b: (f64, f64), h: &mut Vec<Line>, v: &mut Vec<
         });
     }
 }
-pub(super) fn unrotate_grid(horizontal: Vec<Line>, vertical: Vec<Line>, turns: i32) -> (Vec<Line>, Vec<Line>) {
+pub(super) fn unrotate_grid(
+    horizontal: Vec<Line>,
+    vertical: Vec<Line>,
+    turns: i32,
+) -> (Vec<Line>, Vec<Line>) {
     let (mut h, mut v) = (Vec::new(), Vec::new());
     for (lines, is_horizontal) in [(horizontal, true), (vertical, false)] {
         for edge in lines {
-            let point = |along| if is_horizontal {
-                super::unrotate(turns, along, edge.at)
-            } else {
-                super::unrotate(turns, edge.at, along)
+            let point = |along| {
+                if is_horizontal {
+                    super::unrotate(turns, along, edge.at)
+                } else {
+                    super::unrotate(turns, edge.at, along)
+                }
             };
             line(point(edge.start), point(edge.end), &mut h, &mut v);
         }
@@ -136,8 +142,9 @@ fn content(mut glyphs: Vec<Glyph>) -> String {
         line.sort_by(|a, b| a.left.total_cmp(&b.left).then(a.order.cmp(&b.order)));
         // Layers can paint the identical glyph over itself. Preserve repetition
         // at distinct positions, including repeated values on separate lines.
-        line.dedup_by(|a, b| a.c == b.c && (a.left - b.left).abs() <= 0.3
-            && (a.baseline - b.baseline).abs() <= 0.3);
+        line.dedup_by(|a, b| {
+            a.c == b.c && (a.left - b.left).abs() <= 0.3 && (a.baseline - b.baseline).abs() <= 0.3
+        });
         if !text.is_empty() {
             text.push(' ');
         }
@@ -250,10 +257,13 @@ pub(super) fn reflow(glyphs: Vec<Glyph>, h: Vec<Line>, v: Vec<Line>) -> Option<s
         return None;
     }
     Some(super::PageLayout {
-        rows: rows.into_iter()
+        rows: rows
+            .into_iter()
             .map(|row| {
-                let (columns, cells) = row.into_iter()
-                    .map(|(left, right, glyphs)| ((left, right), content(glyphs))).unzip();
+                let (columns, cells) = row
+                    .into_iter()
+                    .map(|(left, right, glyphs)| ((left, right), content(glyphs)))
+                    .unzip();
                 les_core::project_data::PdfGridRow { cells, columns }
             })
             .collect(),

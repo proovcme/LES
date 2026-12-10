@@ -19,6 +19,17 @@
   let imageLoading = $state(false);
   let alive = true;
   const digest = $derived(sourceDigest(source));
+  const folderSource = $derived(source.evidence_kind === 'folder_original');
+  const folderHref = $derived.by(() => {
+    const id = /^folder:(\d+)$/.exec(source.doc_id || '')?.[1];
+    if (!folderSource || !id || !digest || !/^[a-f0-9]{64}$/i.test(digest)) return '';
+    const base = `/folders/api/file/${id}/raw?sha256=${digest}`;
+    if (Number.isSafeInteger(source.archive_member) && (source.archive_member ?? -1) >= 0) {
+      return `${base}&member=${source.archive_member}`;
+    }
+    if (source.page) return `${base}#page=${sourcePage(source)}`;
+    return `${base}&attachment=true`;
+  });
   const identity = $derived(new URLSearchParams({
     dataset_id: source.dataset_id || '', doc_name: source.doc_name || '',
     source_sha256: digest || '',
@@ -32,6 +43,10 @@
   } : undefined);
   onMount(() => {
     page = sourcePage(source);
+    if (folderSource) {
+      loading = false;
+      return;
+    }
     void request<{ document: { id: string; file_name: string } }>(`/api/documents/by-id/${encodeURIComponent(source.doc_id || 'source')}?${identity}`)
       .then((value) => { if (alive) doc = value.document; })
       .catch((failure) => { if (alive) error = errorMessage(failure); })
@@ -84,6 +99,11 @@
   {/if}
   {#if loading}<p role="status">Проверяю оригинал…</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if folderHref}
+    <div class="source-actions">
+      <a class="button quiet" href={folderHref} target="_blank" rel="noopener"><Icon name="external" />Открыть оригинал</a>
+    </div>
+  {/if}
   {#if source.model_locator?.provider === 'uvyazka'}
     <EngineeringSource target={source.model_locator} />
   {:else if source.model_locator?.provider === 'les'}

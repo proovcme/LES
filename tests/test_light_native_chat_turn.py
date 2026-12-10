@@ -217,6 +217,17 @@ else:
     assert saved['engineering_coverage']['records_read'] == 2
     assert saved['project_data']['fields'][0]['value'] == '12 Test Road'
 
+    from zipfile import ZipFile
+    with ZipFile(root / 'Model archive.zip', 'w') as archive:
+        archive.writestr('revision/model.rvt', 'Уровень АРХИВНЫЙ 82\n')
+    client.post(base + '/reindex').raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    archived, = client.get(base + '/search', params={'q':'АРХИВНЫЙ'}).raise_for_status().json()['hits']
+    quote = client.post(base + f'/file/{archived["id"]}/ask',
+        json={'question':'АРХИВНЫЙ 82'}).raise_for_status().json()['citations'][0]
+    assert 'revision/model.rvt' in quote['locator']
+    assert 'АРХИВНЫЙ 82' in quote['text']
+
 def test_json_and_stream_share_native_turn_and_repeated_key_never_calls_model(native_turn):
     t=native_turn;request={'question':'Привет 日本語','session_id':'fixture-turn'};headers={**HEADERS,'Idempotency-Key':'once'}
     assert t.client.post(PATH,json=request).status_code==404
@@ -235,6 +246,184 @@ def test_json_and_stream_share_native_turn_and_repeated_key_never_calls_model(na
     with sqlite3.connect(t.database) as db:
         rows=db.execute('SELECT answer,crag_status,success FROM chat_history ORDER BY id').fetchall()
     assert rows==[('Ответ 日本語','UNVALIDATED',1)]*2
+
+@pytest.mark.parametrize('native_turn', ['public'], indirect=True)
+def test_search_chat_round_trips_pinned_quotes_from_two_folders_without_qdrant(native_turn, tmp_path):
+    turn = native_turn
+    originals = {}
+    for folder, filename, content in (
+        ('Project', 'plan.txt', 'Резервная панель ОВ-673. Требование 31 Па.'),
+        ('Archive', 'audit.txt', 'Резервная панель ОВ-673. Замер 35 Па.'),
+    ):
+        root = tmp_path / folder
+        root.mkdir()
+        original = root / filename
+        original.write_text(content, encoding='utf-8')
+        originals[filename] = original
+        turn.client.post('/folders/api/add-root', json={'path':str(root)}).raise_for_status()
+        wait_for(lambda: turn.client.get('/folders/api/status').json()['phase'] == 'ready')
+    turn.scripts.append({'text':'Требование 31 Па [Источник 1]. Замер 35 Па [Источник 2].'})
+    answer = turn.client.post('/api/chat', json={
+        'question':'ОВ-673','mode':'search','scope':{'scope_type':'all'},'retrieval_mode':'indexed',
+    }).raise_for_status().json()
+    assert len(answer['source_map']) == 2
+    messages = json.dumps(turn.seen[0]['messages'], ensure_ascii=False)
+    for source in answer['source_map']:
+        original = originals.pop(Path(source['doc_name']).name)
+        assert original.read_text(encoding='utf-8') in messages
+        assert source['doc_id'].startswith('folder:')
+        assert source['source_sha256'] == hashlib.sha256(original.read_bytes()).hexdigest()
+        assert turn.client.get(source['url']).raise_for_status().content == original.read_bytes()
+        original.write_text('Новая редакция', encoding='utf-8')
+        assert turn.client.get(source['url']).status_code == 409
+
+
+def folder_registry_fixture(root):
+    from openpyxl import Workbook
+    from tests.test_light_native_pdf_layout import grid
+
+    root.mkdir()
+    first = 'Водопровод'
+    for name, result in [
+        ('011.xlsx', [('05', first), ('06', 'Дренаж, редакция A')]),
+        ('021.xlsx', [('05', first), ('06', 'Дренаж, редакция B'),
+                      *((str(index), f'План {index}') for index in range(10, 25))]),
+    ]:
+        book = Workbook()
+        sheet = book.active
+        sheet.title = 'Ведомость листов'
+        sheet.append(['Лист', 'Наименование'])
+        for row in result:
+            sheet.append(row)
+        if name == '021.xlsx':
+            sheet.append(['25', '=2+2'])
+            sheet.cell(sheet.max_row, 2).data_type = 's'
+        book.save(root / name)
+    grid(root / '038.pdf')
+    (root / '099.bin').write_bytes(b'\x00\xff')
+
+
+@pytest.mark.parametrize('native_turn', ['public'], indirect=True)
+def test_selected_folders_send_verified_registry_rows_to_the_model(native_turn, tmp_path):
+    from openpyxl import Workbook
+
+    turn = native_turn
+    kept, excluded = [tmp_path / name for name in ('Папка А','Папка Б')]
+    for root, values in [
+        (kept, [('МК-117','Подающий коллектор'),('МК-1170','Соседнее обозначение')]),
+        (excluded, [('МК-117','Значение из чужой папки')]),
+    ]:
+        root.mkdir()
+        book = Workbook()
+        book.active.title = 'Ведомость листов'
+        book.active.append(['Лист','Наименование'])
+        for value in values:
+            book.active.append(value)
+        book.save(root/'021.xlsx')
+        turn.client.post('/folders/api/add-root',json={'path':str(root)}).raise_for_status()
+        wait_for(lambda: turn.client.get('/folders/api/status').json()['phase']=='ready')
+
+    roots = turn.client.get('/folders/api/connected-roots').raise_for_status().json()
+    assert set(roots) == {str(kept.resolve()),str(excluded.resolve())}
+    # Keep the original file and row projection, and isolate the row index
+    # from unstructured text. The catalog belongs to this test only.
+    with sqlite3.connect(turn.state/'storage/folder-workspace/index.sqlite') as index:
+        index.execute("UPDATE files_fts SET content='Индекс без фрагмента ведомости'")
+    query = 'Как называется лист МК-117?'
+    turn.scripts.append({'text':'Подающий коллектор [Источник 1].'})
+    result = turn.client.post('/api/chat',json={'question':query,'mode':'search','retrieval_mode':'hybrid',
+        'scope':{'scope_type':'folders','folder_roots':[str(kept.resolve())]},
+    }).raise_for_status().json()
+    request = json.dumps(turn.seen[-1]['messages'],ensure_ascii=False)
+    assert query in request
+    assert 'Лист — МК-117 · Наименование — Подающий коллектор' in request
+    assert 'Значение из чужой папки' not in request
+    row, = [source for source in result['source_map'] if source['registry_row']]
+    assert row['section_address']=='registry/1:1' and row['row']==2
+    assert row['source_sha256']==hashlib.sha256((kept/'021.xlsx').read_bytes()).hexdigest()
+    assert turn.client.get(row['url']).raise_for_status().content==(kept/'021.xlsx').read_bytes()
+
+    session = turn.client.post('/api/workspace/sessions',json={'title':'Папки'}).raise_for_status().json()
+    scope = {'scope_type':'folders','folder_roots':[str(kept.resolve())]}
+    turn.client.patch(f"/api/workspace/sessions/{session['session_id']}",json={'scope':scope}).raise_for_status()
+    saved = turn.client.get(f"/api/workspace/sessions/{session['session_id']}").raise_for_status().json()
+    assert saved['scope']['folder_roots']==scope['folder_roots']
+
+
+@pytest.mark.parametrize('native_turn', ['public'], indirect=True)
+def test_registry_and_review_phrases_use_the_same_model_turn_as_any_question(native_turn, tmp_path):
+    root = tmp_path / 'Archive'
+    folder_registry_fixture(root)
+    (root / 'notices.txt').write_text('Ведомость листов. Листы ТК-401 и ТК-402.\n', encoding='utf-8')
+    turn = native_turn
+    turn.client.post('/folders/api/add-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: turn.client.get('/folders/api/status').json()['phase'] == 'ready',timeout=30)
+    for question, path in [
+        ('Собери реестр листов по папке.', '/api/chat'),
+        ('Найди все строки ведомости листов.', '/api/chat/stream'),
+        ('Сравни листы: ТК-401, ТК-402.', '/api/chat'),
+    ]:
+        answer = 'Ответ модели [Источник 1].'
+        turn.scripts.append({'text':answer})
+        calls = len(turn.seen)
+        response = turn.client.post(path, json={
+            'question':question,'mode':'search','scope':{'scope_type':'all'},'retrieval_mode':'hybrid',
+        }).raise_for_status()
+        if path.endswith('/stream'):
+            frame = next(frame for frame in response.text.split('\n\n') if frame.startswith('event: final\n'))
+            reply = json.loads(frame.split('data: ',1)[1])
+        else:
+            reply = response.json()
+        assert len(turn.seen) == calls + 1
+        assert any(question in message['content'] for message in turn.seen[-1]['messages'] if message['role']=='user')
+        assert reply['answer'] == answer
+        assert reply['retrieval_trace']['mode'] == 'indexed'
+        assert reply['source_map'] and 'registry_download' not in reply['retrieval_trace']
+
+
+@pytest.mark.parametrize('native_turn', ['public'], indirect=True)
+@pytest.mark.parametrize('count', [5, 10])
+def test_folder_search_delivers_one_checked_excerpt_per_document_before_extras(native_turn, tmp_path, count):
+    root = tmp_path / 'Archive'
+    root.mkdir()
+    files = {}
+    question = 'Контрольные замеры трубопровода'
+    for number in range(count):
+        name = f'protocol-{number}.txt'
+        marker = f'Зарегистрированный допуск {119 + number} паскалей'
+        (root / name).write_text(
+            f'{question}. {marker}.\n' + 'Отметка инженера. ' * 45 +
+            f'\n{question}. Подпись контролёра {number}.', encoding='utf-8')
+        files[name] = marker
+    (root / 'decoy.txt').write_text('Свод по освещению и числу выключателей.', encoding='utf-8')
+    turn = native_turn
+    turn.client.post('/folders/api/add-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: turn.client.get('/folders/api/status').json()['phase'] == 'ready')
+    request = {'question':question,'mode':'search','scope':{'scope_type':'all'}}
+
+    def ask(retrieval_mode):
+        turn.scripts.append({'text':'Ответ со ссылками на полученные документы [Источник 1].'})
+        return turn.client.post('/api/chat', json={**request,'retrieval_mode':retrieval_mode}).raise_for_status().json()
+
+    reply = turn.client.post('/api/rag/sources/call', json={'tool':'search_workspace',
+        'args':{'q':question}}).raise_for_status().json()['result']['folder']
+    assert {passage['source']['doc_name'] for passage in reply['passages'][:count]} == files.keys()
+    assert reply['read_coverage']['verified_documents'] == count
+    answer = ask('hybrid')
+    assert {source['doc_name'] for source in answer['source_map']} == files.keys()
+    messages = json.dumps(turn.seen[-1]['messages'], ensure_ascii=False)
+    assert all(marker in messages for marker in files.values())
+
+    changed = next(iter(files))
+    (root / changed).write_text('Изменённая редакция.', encoding='utf-8')
+    partial = ask('indexed')
+    assert {source['doc_name'] for source in partial['source_map']} == files.keys() - {changed}
+    trace = partial['retrieval_trace']
+    assert trace['prefetch']['folder_read_coverage'] == {
+        'window':12,'candidates':count,'verified_documents':count - 1,'unverified_documents':1,
+    }
+    assert [item['code'] for item in trace['read_failures']] == ['FOLDER_SOURCE_CHANGED']
+
 
 @pytest.mark.parametrize('native_turn', ['public'], indirect=True)
 def test_public_chat_reports_exact_stream_limit_and_keeps_it_in_history(native_turn):
@@ -283,18 +472,21 @@ def test_broken_provider_preserves_exact_cause_and_partial_text_without_final(na
     assert answer=='Полученная часть 日本語' and status=='FAILED' and success==0
     assert json.loads(artifact)['error']['code']=='UPSTREAM_STREAM_INTERRUPTED'
 
-def test_command_palette_and_both_turn_routes_work_without_model_generation(native_turn):
-    t=native_turn
-    palette=t.client.get('/api/commands').raise_for_status()
-    assert palette.headers['x-les-handler']=='rust.chat-commands'
-    assert [row['cmd'] for row in palette.json()['commands']]==['/сводка','/мсп','/проекты','/команды']
-    request={'question':'/HELP','session_id':'command-fixture'}
-    answer=t.client.post(PATH,json=request,headers=HEADERS).raise_for_status().json()
-    assert answer['command']['action']=='help' and answer['crag_status']=='DETERMINISTIC'
-    stream=t.client.post(PATH+'/stream',json={'question':'/mcp'},headers=HEADERS).raise_for_status().text
-    assert 'event: final' in stream and 'mcp_info' in stream and not t.seen
-    with sqlite3.connect(t.database) as db:
-        assert db.execute('SELECT crag_status,success FROM chat_history ORDER BY id').fetchall()==[('DETERMINISTIC',1)]*2
+def test_slash_text_in_json_and_stream_reaches_the_model_without_rewriting(native_turn):
+    turn = native_turn
+    palette = turn.client.get('/api/commands').raise_for_status()
+    assert palette.json()['commands'] == []
+    for question, path in [('/HELP',PATH),('/ТЭП',PATH),('/mcp',PATH+'/stream'),
+                           ('/projects/document.pdf',PATH+'/stream')]:
+        turn.scripts.append({'text':'Ответ от настроенной модели.'})
+        response = turn.client.post(path,json={'question':question},headers=HEADERS).raise_for_status()
+        if path.endswith('/stream'):
+            assert 'event: final' in response.text and 'Ответ от настроенной модели.' in response.text
+        else:
+            assert response.json()['answer'] == 'Ответ от настроенной модели.'
+        assert any(question in message['content'] for message in turn.seen[-1]['messages'] if message['role']=='user')
+    assert len(turn.seen) == 4
+
 
 def test_truncated_generation_is_saved_but_never_marked_as_a_completed_answer(native_turn):
     t=native_turn;t.scripts.append({'text':'Незавершённая часть','finish':'length'})

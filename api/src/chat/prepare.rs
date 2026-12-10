@@ -21,20 +21,23 @@ pub async fn prepare(
     context: Arc<Context>,
     input: Value,
     caller: Option<String>,
+    folder_access: bool,
 ) -> Result<Prepared> {
     let owner = context.clone();
-    let mut turn =
-        tokio::task::spawn_blocking(move || prepare_sync(&owner, input, caller.as_deref()))
-            .await
-            .map_err(|_| "CHAT_PREPARATION_FAILED")??;
+    let mut turn = tokio::task::spawn_blocking(move || {
+        prepare_sync(&owner, input, caller.as_deref(), folder_access)
+    })
+    .await
+    .map_err(|_| "CHAT_PREPARATION_FAILED")??;
     if let Some(id) = turn.request["attachment_id"].as_str() {
-        let attachment =
-            crate::attachments::bound(
-                context, id.to_owned(), turn.attachment_owner.clone(),
-                turn.request["question"].as_str().unwrap_or("").to_owned(),
-            )
-                .await
-                .map_err(|code| super::error::Failure::new(&code))?;
+        let attachment = crate::attachments::bound(
+            context,
+            id.to_owned(),
+            turn.attachment_owner.clone(),
+            turn.request["question"].as_str().unwrap_or("").to_owned(),
+        )
+        .await
+        .map_err(|code| super::error::Failure::new(&code))?;
         turn.request["attachment_context"] = if attachment["media_type"] == "image" {
             json!(format!(
                 "Прикреплено изображение: {} ({} × {}).",
@@ -119,7 +122,12 @@ pub(super) fn admit(request: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn prepare_sync(context: &Context, mut request: Value, caller: Option<&str>) -> Result<Prepared> {
+fn prepare_sync(
+    context: &Context,
+    mut request: Value,
+    caller: Option<&str>,
+    folder_access: bool,
+) -> Result<Prepared> {
     let database = &context.database;
     let execution = answer_execution(context)?;
     let attachment_owner = caller.map(|v| les_core::sha256_hex(v.as_bytes()));
@@ -196,7 +204,17 @@ fn prepare_sync(context: &Context, mut request: Value, caller: Option<&str>) -> 
         vec![]
     };
     let scope = les_core::chat_request::resolve_scope(&request, &datasets, &projects)?;
+    let includes_folders = folder_access
+        && execution["revision"]["locality"] == "loopback"
+        && profile["mode"] == "search"
+        && matches!(
+            request["scope"]["scope_type"].as_str(),
+            Some("all" | "folders")
+        )
+        && request["selected_sources_only"] != true
+        && request["attachment_id"].is_null();
     if scope["document_grounding_enabled"] == true
+        && !includes_folders
         && scope["resolved_dataset_ids"]
             .as_array()
             .is_none_or(Vec::is_empty)

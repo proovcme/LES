@@ -43,6 +43,12 @@ pub struct AskPassage {
     pub index: usize,
     pub locator: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_member: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_address: Option<String>,
 }
 
 #[derive(Serialize)]

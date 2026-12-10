@@ -1,7 +1,8 @@
 export interface Scope {
-  scope_type: 'none' | 'all' | 'dataset' | 'datasets' | 'project' | 'projects' | 'mixed';
+  scope_type: 'none' | 'all' | 'dataset' | 'datasets' | 'project' | 'projects' | 'mixed' | 'folders';
   project_ids: number[]; dataset_ids: string[]; selected_sources_only: boolean;
   document_ids?: string[];
+  folder_roots?: string[];
 }
 export interface Session {
   session_id: string; title: string; project_id: number | null;
@@ -16,6 +17,7 @@ export interface Source {
   label?: string; header?: string; snippet?: string; quote?: string;
   cited_in_answer?: boolean;
   ordinal?: number; view_sha256?: string; evidence_kind?: string; section_heading?: string;
+  section_address?: string; archive_member?: number;
   source_sha256?: string; read_offset?: number; offset?: number;
   source_page?: string | number; page?: string | number; page_number?: string | number;
   sheet_name?: string; row?: number; equivalent_sources?: SourceOrigin[];

@@ -153,17 +153,6 @@ fn visuals_complete(payload: &Value) -> bool {
     payload["visual_coverage"] != "partial"
         && payload["unread_visual_count"].as_u64().unwrap_or(0) == 0
 }
-fn query_text(settings: &Settings, query: &str) -> Result<String> {
-    match settings.get("RAG_QUERY_EMBEDDING_MODE","raw-v1") {
-        "raw-v1"=>Ok(query.into()),
-        "e5-retrieval-v1"=>Ok(format!("query: {query}")),
-        "bge-retrieval-v1"=>Ok(format!("Represent this sentence for searching relevant passages: {query}")),
-        // The same explicit asymmetric contract as the legacy adapter. It changes
-        // only query embeddings; indexed document vectors are never rewritten.
-        "qwen-retrieval-v1" if settings.get("LES_EMBED_PROFILE","legacy")=="qwen"=>Ok(format!("Instruct: Given a search query, retrieve relevant passages from the selected corpus\nQuery: {query}")),
-        _=>Err("QUERY_EMBEDDING_CONTRACT_INVALID".into())
-    }
-}
 pub(crate) async fn configuration(
     context: Arc<Context>,
     embedding: bool,
@@ -201,7 +190,7 @@ async fn scoped_configuration(
         if binding.endpoint.locality=="remote"&&!consent{return Err("CLOUD_CONSENT_REQUIRED".into());}
         let revision=binding.revision["revision_id"].clone();
         // Keep the query transform in this frozen request rather than global state.
-        let prefix=query_text(&settings,"")?;
+        let prefix=settings.embedding_query("")?;
         Ok((frozen,revision,prefix,consent))
     }).await.map_err(|_|"INDEX_SETTINGS_INVALID")?
 }

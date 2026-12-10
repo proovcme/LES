@@ -19,7 +19,7 @@ mod table_facts;
 mod tools;
 mod view;
 use crate::Context;
-use error::Result;
+pub(crate) use error::Result;
 pub use journal::Service;
 use serde_json::Value;
 #[derive(Clone)]

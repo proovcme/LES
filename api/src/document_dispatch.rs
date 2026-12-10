@@ -162,12 +162,18 @@ pub fn serve() -> Result<(), &'static str> {
         })?;
         if input["folder_text_only"] == true {
             let project_data = if input["folder_project_data"] == true {
-                let mut data = value.get_mut("project_data").map(Value::take)
+                let mut data = value
+                    .get_mut("project_data")
+                    .map(Value::take)
                     .unwrap_or_else(|| les_core::project_data::extract(&value));
                 if !les_core::project_data::is_empty(&data) {
                     data["source_sha256"] = value["source_sha256"].clone();
                     data["reader_coverage"] = value["metadata"]["engineering_origin"]["coverage"]
-                        .as_object().map_or_else(|| value["engineering_coverage"].clone(), |coverage| json!(coverage));
+                        .as_object()
+                        .map_or_else(
+                            || value["engineering_coverage"].clone(),
+                            |coverage| json!(coverage),
+                        );
                     Some(data)
                 } else {
                     None
@@ -207,6 +213,14 @@ fn folder_text(value: Value, question: Option<&str>) -> Result<Value, &'static s
     // The local catalog needs a bounded text projection. Engineering cards
     // can exceed the worker frame even when the file itself is small.
     let mut projected = json!({"text": &text[..end]});
+    if let Some(sections) = value["sections"].as_array() {
+        projected["publication"] = json!({
+            "source_sha256":value["source_sha256"],
+            "sections":sections.iter().filter(|section| section["start"].as_u64().is_some_and(|start| start < end as u64)).collect::<Vec<_>>(),
+            "skipped":value["sections_skipped"].as_u64().unwrap_or(0),
+            "text_truncated":end < text.len(),
+        });
+    }
     if let Some(excerpt) = value.get("engineering_excerpt") {
         projected["engineering_excerpt"] = excerpt.clone();
     }

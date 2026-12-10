@@ -2,6 +2,7 @@ import { ThicketView, SPECIES_STYLE } from './thicket.js';
 import { FirstPersonForest } from './forest3d.js';
 
 const embedded = location.pathname.startsWith('/folders/');
+const searchLink = new URLSearchParams(location.search);
 if (embedded) {
   document.body.classList.add('native-folder');
   document.getElementById('insp-ask-chat').addEventListener('click', () => {
@@ -19,6 +20,7 @@ const state = {
   grove: '',
   subfolder: '',
   topic: '',
+  manualTopic: '',
   onlyDups: false,
   onlyVersions: false,
   minSize: 0,
@@ -152,24 +154,91 @@ function switchLayout(layout) {
   fpv.setLayoutMode(layout);
 }
 
-let searchTimer = null;
+let searchTimer;
 let searchGeneration = 0;
-function scheduleSearch() {
+let lexicalRequest;
+let backgroundSearch;
+const indexedResults = document.getElementById('indexed-results');
+const folderResultsHeading = document.getElementById('folder-results-heading');
+
+function invalidateSearch() {
   clearTimeout(searchTimer);
+  lexicalRequest?.abort();
+  backgroundSearch?.abort();
+  indexedResults.hidden = true;
+  folderResultsHeading.hidden = true;
+  return ++searchGeneration;
+}
+
+function scheduleSearch() {
+  invalidateSearch();
   searchTimer = setTimeout(runSearch, 85);
 }
 
+function renderSearchHits(hits) {
+  state.hits = hits;
+  const isFiltered = Boolean(state.query.trim() || state.species || state.grove || state.onlyDups);
+  renderTable(hits);
+  thicket.setSearchHits(hits, isFiltered);
+  fpv.setSearchHits(hits, isFiltered);
+}
+
+function updateSearchView() {
+  if (!embedded) return;
+  const searching = Boolean(state.query.trim());
+  document.body.classList.toggle('has-query', searching);
+  if (searching && state.mode !== 'table') switchMode('table');
+}
+
+async function refineFolderResults(params, baseline, signal) {
+  const hasExactMatch = baseline.slice(0, 3).some(hit => ['exact', 'hybrid'].includes(hit.match_kind));
+  const canRefine = !baseline.length || baseline.some(hit => hit.match_kind === 'partial');
+  if (hasExactMatch || !canRefine || params.get('q')?.trim().split(/\s+/).length < 2) return;
+  const indexed = new Map(baseline.map(hit => [hit.id, hit.rel_path]));
+  for (const delay of [0, 4000, 8000, 15000, 30000, 60000]) {
+    if (delay) await new Promise(resolve => {
+      const timer = setTimeout(resolve, delay);
+      signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    if (signal.aborted) return;
+    const response = await fetch('api/search/semantic?' + params, { method: 'POST', signal });
+    if (response.status === 429) continue;
+    if (!response.ok) return;
+    const { hits = [], semantic } = await response.json();
+    if (signal.aborted) return;
+    const ranked = hits.filter(hit => indexed.get(hit.id) === hit.rel_path || hit.match_kind === 'semantic');
+    if (ranked.length) {
+      const promotedIds = new Set(ranked.map(hit => hit.id));
+      renderSearchHits([...ranked, ...baseline.filter(hit => !promotedIds.has(hit.id))]);
+    }
+    if (!semantic?.preparing) return;
+  }
+}
+
+async function searchOtherSources(query, params, baseline, signal) {
+  const searchLibrary = import('/qdrant-visualizer/search.js').then(module => {
+    if (!signal.aborted) return module.searchLibrary(query, signal, searchLink.get('dataset'));
+  });
+  const refineFolder = baseline.then(hits => {
+    if (!signal.aborted && hits) return refineFolderResults(params, hits, signal);
+  });
+  await Promise.allSettled([searchLibrary, refineFolder]);
+}
+
 async function runSearch(showAll = false) {
-  if (state.indexedMode) return;
-  const generation = ++searchGeneration;
+  const generation = invalidateSearch();
+  lexicalRequest = new AbortController();
+  const question = state.query.trim();
+  updateSearchView();
   const params = new URLSearchParams();
-  if (state.query.trim()) params.set('q', state.query.trim());
+  if (question) params.set('q', question);
   if (state.species) params.set('species', state.species);
   if (state.grove) params.set('grove', state.grove);
   if (state.onlyDups) params.set('dups', '1');
   else if (document.getElementById('collapse-copies').checked) params.set('dups', 'collapse');
   if (state.subfolder) params.set('folder', state.subfolder);
   if (state.topic) params.set('topic', state.topic);
+  if (state.manualTopic) params.set('manual_topic', state.manualTopic);
   if (state.minSize) params.set('min_size', state.minSize);
   if (state.onlyVersions) params.set('versions', 'true');
   if (state.dateFilter !== 'all') {
@@ -179,19 +248,24 @@ async function runSearch(showAll = false) {
   if (showAll === true) params.set('all', 'true');
   params.set('limit', '250');
 
-  const res = await fetch('api/search?' + params.toString());
-  if (!res.ok) return;
-  const data = await res.json();
-  if (generation !== searchGeneration) return;
-  state.hits = data.hits || [];
-  document.getElementById('show-all-results').hidden = showAll === true || state.hits.length < 250;
+  const baseline = fetch('api/search?' + params, { signal: lexicalRequest.signal }).then(async response => {
+    if (!response.ok) return;
+    const data = await response.json();
+    if (generation !== searchGeneration) return;
+    const hits = data.hits || [];
+    document.getElementById('show-all-results').hidden = showAll === true || hits.length < 250;
+    const total = data.total.toLocaleString('ru-RU');
+    els.searchMeta.textContent = question && embedded ? `${total} в папке` : `${total} · ${data.elapsed_ms} мс`;
+    renderSearchHits(hits);
+    return hits;
+  }).catch(() => undefined);
 
-  const isFiltered = Boolean(state.query.trim() || state.species || state.grove || state.onlyDups);
-  els.searchMeta.textContent = `${data.total.toLocaleString('ru-RU')} · ${data.elapsed_ms} мс`;
-
-  renderTable(state.hits);
-  thicket.setSearchHits(state.hits, isFiltered);
-  fpv.setSearchHits(state.hits, isFiltered);
+  if (embedded && question && question.length <= 500) {
+    backgroundSearch = new AbortController();
+    const { signal } = backgroundSearch;
+    searchTimer = setTimeout(() => void searchOtherSources(question, params, baseline, signal), 650);
+  }
+  await baseline;
 }
 
 function semanticTopicForHit(h) {
@@ -253,6 +327,8 @@ function renderHitRow(h) {
     : '';
   const mchip = state.query.trim() && h.match_kind === 'semantic'
     ? `<span class="match-chip semantic">Смысл</span>`
+    : state.query.trim() && h.match_kind === 'partial'
+    ? `<span class="match-chip">По части запроса</span>`
     : '';
   const sel = h.id === state.selectedId ? ' selected' : '';
   const folderPath = dirFromRelPath(h.rel_path, h.grove);
@@ -373,12 +449,18 @@ function renderInspector(detail) {
   document.getElementById('insp-project').classList.toggle('hidden', !project);
   document.getElementById('insp-project-status').hidden = !project?.projection_truncated;
   document.getElementById('insp-project-result').innerHTML = project ? renderProjectData(project) : '';
+  document.getElementById('insp-topics-input').value = (detail.annotations?.topics || []).join(', ');
+  const suggested = document.getElementById('insp-suggested-topic');
+  suggested.hidden = !detail.annotations?.suggested_topic;
+  suggested.textContent = detail.annotations?.suggested_topic ? `Предложенная тема · ${detail.annotations.suggested_topic}` : '';
+  document.getElementById('insp-topics-status').hidden = true;
 
   const statusLabels = {
     indexed: 'Текст в индексе',
     ocr: 'Есть распознанный текст',
     pending: 'Ожидает разбора',
     ocr_pending: 'Ожидает OCR',
+    archive_names: 'Имена файлов в архиве',
     empty: 'Нет текста',
     skipped: 'Только метаданные',
     error: 'Не удалось разобрать',
@@ -391,6 +473,20 @@ function renderInspector(detail) {
   `;
 
   const coverage = detail.engineering_coverage;
+  const pdf = detail.pdf_read;
+  const zip = detail.archive_read;
+  const pdfCoverage = pdf ? [
+    pdf.recognized_pages > 0 && `Распознано страниц: ${pdf.recognized_pages}.`,
+    pdf.deferred_pages > 0 && `Без распознавания осталось страниц: ${pdf.deferred_pages}.`,
+    pdf.failed_pages > 0 && `Не удалось извлечь текст со страниц: ${pdf.failed_pages}.`,
+    pdf.text_truncated && 'Достигнут предел текста для поиска.',
+  ].filter(Boolean).join(' ') : '';
+  const archiveCoverage = zip ? [
+    `Имена в индексе: ${zip.indexed_names}.`,
+    `Файлы с текстом: ${zip.indexed_texts}.`,
+    zip.skipped > 0 && `Без текста или пропущено: ${zip.skipped}.`,
+    zip.text_truncated && 'Обход архива остановился по лимиту.',
+  ].filter(Boolean).join(' ') : '';
   if (coverage) {
     const format = new Intl.NumberFormat('ru-RU');
     const plural = new Intl.PluralRules('ru-RU');
@@ -410,15 +506,15 @@ function renderInspector(detail) {
     if (coverage.text_truncated) lines.push('Достигнут предел текста для поиска.');
     els.inspCoverage.textContent = lines.join(' ');
   } else {
-    els.inspCoverage.textContent = '';
+    els.inspCoverage.textContent = pdfCoverage || archiveCoverage;
   }
-  els.inspCoverageBox.classList.toggle('hidden', !coverage);
+  els.inspCoverageBox.classList.toggle('hidden', !coverage && !pdfCoverage && !archiveCoverage);
 
   const hit = engineering && state.query.trim() && state.hits.find((item) => item.id === f.id);
   const match = hit && formatSummary(hit)
     .split(/\s+(?:(?:properties|identifiers)\s*\/|ID:|Сохранённые свойства объекта)/u)
     .find((part) => part.includes('<mark>'));
-  els.inspSummaryBox.querySelector('h3').textContent = match ? 'Найдено в индексе' : 'Содержание';
+  els.inspSummaryBox.querySelector('h3').textContent = match ? 'Найдено в индексе' : 'Краткое содержание';
   if (match) {
     els.inspSummary.innerHTML = match;
     els.inspSummaryBox.classList.remove('hidden');
@@ -531,13 +627,98 @@ async function loadForest() {
 }
 
 let lastPhase = '';
+let lastRevision = '';
 let pollTimer = null;
+let statusRequest = 0;
+const folderRegistry = document.getElementById('folder-registry');
+let registryLoad;
+let registryRevision = '';
+
+function resetRegistry() {
+  registryLoad?.abort();
+  registryLoad = undefined;
+  registryRevision = '';
+  folderRegistry.hidden = true;
+}
+
+function renderRegistry(value) {
+  const files = value.files || [];
+  folderRegistry.hidden = !value.row_count && !files.length;
+  if (folderRegistry.hidden) return;
+  const number = (count) => count.toLocaleString('ru-RU');
+  const rowsLabel = {one:'строка', few:'строки', many:'строк', other:'строки'}[new Intl.PluralRules('ru').select(value.row_count)];
+  document.getElementById('folder-registry-title').textContent = value.row_count
+    ? `Сводный реестр · ${number(value.row_count)} ${rowsLabel}`
+    : `Реестр файлов · ${number(value.total_files)}`;
+  const notes = [value.row_count
+    ? `Подключённые папки · строками представлены ${number(value.contributing_files)} из ${number(value.total_files)} файлов.`
+    : `Подключённые папки · ${number(value.total_files)} файлов.`];
+  if (value.invalid_files) notes.push(`Файлов с недоступными данными — ${number(value.invalid_files)}.`);
+  if (value.invalid_examples.length) notes.push(`Среди них — ${value.invalid_examples.join(', ')}.`);
+  if (value.partial_files) notes.push(`Частично прочитанных источников — ${number(value.partial_files)}.`);
+  if (value.limited) notes.push('Достигнут предел одной сборки, реестр частичный.');
+  document.getElementById('folder-registry-coverage').textContent = notes.join(' ');
+  const download = document.getElementById('folder-registry-download');
+  download.hidden = !value.download;
+  if (value.download) download.href = value.download;
+  const tables = value.groups.map((group) => {
+    const list = group.preview.map((row) => {
+      const cells = row.values.filter(([, cell]) => cell)
+        .map(([label, cell]) => `<strong>${escapeHtml(label)}</strong> · ${escapeHtml(cell)}`).join(' · ');
+      const sources = row.sources.map((source) => {
+        const label = [source.name, source.label].filter(Boolean).join(' · ');
+        return `<a href="${escapeHtml(source.href)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`;
+      }).join(' · ');
+      return `<li>${cells}<br><small>${sources}</small></li>`;
+    }).join('');
+    return `<section><h3>${escapeHtml(group.title)} · ${number(group.count)}</h3><ul>${list}</ul></section>`;
+  }).join('');
+  const filePreview = files.map(({id, name, annotations}) => {
+    const topics = annotations.topics.length ? annotations.topics.join(', ') : annotations.suggested_topic || '';
+    return `<li><div class="doc-name-line"><button class="fname doc-open" type="button" data-registry-file="${id}">${escapeHtml(name)}</button></div>`
+      + (topics ? `<br><small>${escapeHtml(topics)}</small>` : '')
+      + (annotations.summary ? `<p>${escapeHtml(annotations.summary)}</p>` : '') + '</li>';
+  }).join('');
+  document.getElementById('folder-registry-preview').innerHTML = tables
+    + (filePreview ? `<section><h3>Краткое содержание файлов</h3><ul>${filePreview}</ul></section>` : '');
+}
+
+folderRegistry.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-registry-file]');
+  if (target) void selectFile(Number(target.dataset.registryFile));
+});
+
+async function syncRegistry(status) {
+  if (!embedded || !status.root || status.phase !== 'ready') {
+    resetRegistry();
+    return;
+  }
+  if (!status.index_revision || registryRevision === status.index_revision) return;
+  resetRegistry();
+  const reader = new AbortController();
+  registryLoad = reader;
+  registryRevision = status.index_revision;
+  try {
+    const response = await fetch('api/project-registry', { signal: reader.signal });
+    if (!response.ok) throw new Error('registry unavailable');
+    const value = await response.json();
+    if (reader.signal.aborted) return;
+    if (value.index_revision === registryRevision) renderRegistry(value);
+    else registryRevision = '';
+  } catch {
+    if (!reader.signal.aborted) registryRevision = '';
+  }
+}
+
 async function pollStatus() {
   clearTimeout(pollTimer);
+  const request = ++statusRequest;
   try {
     const res = await fetch('api/status');
-    if (!res.ok) return;
+    if (!res.ok) throw new Error('status unavailable');
     const st = await res.json();
+    if (request !== statusRequest) return;
+    void syncRegistry(st);
 
     // Sync root selector
     const needsFolder = embedded && !st.root;
@@ -606,7 +787,7 @@ async function pollStatus() {
       renderFilters(st);
       await loadForest();
       await runSearch();
-    } else if (st.phase === 'ready' && lastPhase !== 'ready') {
+    } else if (st.phase === 'ready' && (lastPhase !== 'ready' || lastRevision !== st.index_revision)) {
       renderFilters(st);
       await loadForest();
       await runSearch();
@@ -617,15 +798,23 @@ async function pollStatus() {
         && state.selectedFile?.text_status === 'pending' && !els.inspector.classList.contains('hidden')) {
       await loadInspector(state.selectedFile.id, state.selectedFile);
     }
+    if (request !== statusRequest) return;
     lastPhase = st.phase;
+    lastRevision = st.index_revision;
 
     if (st.phase !== 'ready' && st.phase !== 'error') {
       pollTimer = setTimeout(pollStatus, 900);
+    } else if (embedded && !document.hidden) {
+      pollTimer = setTimeout(pollStatus, 6000);
     }
   } catch {
-    pollTimer = setTimeout(pollStatus, 1500);
+    if (request === statusRequest) pollTimer = setTimeout(pollStatus, 1500);
   }
 }
+
+if (embedded) document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void pollStatus();
+});
 
 document.getElementById('show-all-results').onclick = () => runSearch(true);
 
@@ -651,7 +840,6 @@ els.rootSelect.addEventListener('change', () => {
 });
 
 els.searchInput.addEventListener('input', (e) => {
-  if (state.indexedMode) return;
   state.query = e.target.value;
   scheduleSearch();
 });
@@ -783,6 +971,8 @@ if (els.inspAiSummary) {
         if (state.selectedFile && state.selectedFile.id === id) {
           state.selectedFile.snippet_preview = data.summary;
         }
+        resetRegistry();
+        void pollStatus();
         const hit = state.hits.find((h) => h.id === id);
         if (hit) {
           hit.snippet = data.summary;
@@ -877,6 +1067,40 @@ function showFeedback(message) {
   orgFeedback.textContent = message;
   orgFeedback.classList.remove('hidden');
 }
+
+document.getElementById('insp-topics-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const id = state.selectedId;
+  if (!id) return;
+  const input = document.getElementById('insp-topics-input');
+  const status = document.getElementById('insp-topics-status');
+  const submit = event.currentTarget.querySelector('button');
+  submit.disabled = true;
+  try {
+    const response = await fetch(`api/file/${id}/topics`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({topics:input.value.split(',').map((name) => name.trim()).filter(Boolean)}),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const value = await response.json();
+    if (id === state.selectedId) {
+      input.value = value.topics.join(', ');
+      status.textContent = 'Темы сохранены.';
+      status.hidden = false;
+    }
+    await loadForest();
+    if (state.manualTopic && !state.forest?.manual_topics?.some((topic) => topic.key === state.manualTopic)) state.manualTopic = '';
+    renderTopicsAndHints();
+    await runSearch();
+    resetRegistry();
+    void pollStatus();
+  } catch (error) {
+    if (id === state.selectedId) {
+      status.textContent = error.message || 'Не удалось сохранить темы.';
+      status.hidden = false;
+    }
+  } finally { submit.disabled = false; }
+});
 
 async function readJson(url, options) {
   const response = await fetch(url, options);
@@ -1086,8 +1310,10 @@ document.getElementById('index-hide')?.addEventListener('click', () => {
   indexPanel.classList.add('hidden');
 });
 document.getElementById('index-reindex')?.addEventListener('click', async () => {
+  invalidateSearch();
   const res = await fetch('api/reindex', { method: 'POST' });
   if (!res.ok) return;
+  resetRegistry();
   userToggledIndexPanel = false;
   indexPanel.classList.remove('hidden');
   state.selectedId = null;
@@ -1204,17 +1430,19 @@ function showFolderError() {
   document.getElementById('folder-error').textContent = 'Не удалось открыть папку. Проверьте путь и доступ.';
 }
 async function openFolder(path) {
-  const res = await fetch('api/switch-root', {
+  invalidateSearch();
+  const res = await fetch('api/add-root', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path }),
   });
   if (!res.ok) throw new Error('folder');
+  resetRegistry();
   state.selectedFile = null;
   state.selectedId = null;
-  ++searchGeneration;
   state.forestLoaded = false;
   state.forest = null;
   state.grove = state.subfolder = state.species = state.topic = '';
+  state.manualTopic = '';
   state.onlyDups = false;
   state.hits = [];
   renderTable([]);
@@ -1257,20 +1485,35 @@ renderTable = function wrappedRenderTable(hits) {
 // Semantic Topics ("Темы и смыслы") filter + Smart Search Suggestion Chips
 const topicListEl = document.getElementById('topic-list');
 const topicClearBtn = document.getElementById('topic-clear');
+const topicRename = document.getElementById('topic-rename');
+const topicRenameName = document.getElementById('topic-rename-name');
 const searchHintsEl = document.getElementById('search-hints');
 
 function renderTopicsAndHints() {
   const sgroves = state.forest?.semantic_groves || [];
+  const manual = state.forest?.manual_topics || [];
   if (topicListEl) {
-    if (!sgroves.length) {
+    if (!sgroves.length && !manual.length) {
       topicListEl.innerHTML = '<div style="padding:6px 8px;font-size:11.5px;color:var(--forest-muted)">Темы появятся после индексации…</div>';
     } else {
-      topicListEl.innerHTML = sgroves.map((g) => {
+      const personal = manual.map((g) =>
+        `<button class="ft-node topic ${state.manualTopic === g.key ? 'active' : ''}" data-manual-topic="${escapeHtml(g.key)}"><span class="ft-name">${escapeHtml(g.label)}</span><span class="ft-cnt">${g.count.toLocaleString('ru-RU')}</span></button>`
+      ).join('');
+      topicListEl.innerHTML = personal + sgroves.map((g) => {
         const act = state.topic === g.label ? 'active' : '';
         return `<button class="ft-node topic ${act}" data-topic="${escapeHtml(g.label)}" title="Фильтр по теме: ${escapeHtml(g.label)}"><span class="ft-name">✦ ${escapeHtml(g.label)}</span><span class="ft-cnt">${g.count.toLocaleString('ru-RU')}</span></button>`;
       }).join('');
     }
-    topicClearBtn?.classList.toggle('hidden', !state.topic);
+    topicClearBtn?.classList.toggle('hidden', !state.topic && !state.manualTopic);
+  }
+  const activeTopic = manual.find((topic) => topic.key === state.manualTopic);
+  topicRename.hidden = !activeTopic;
+  if (activeTopic && topicRenameName.dataset.key !== activeTopic.key) {
+    topicRenameName.value = activeTopic.label;
+    topicRenameName.dataset.key = activeTopic.key;
+    document.getElementById('topic-rename-status').hidden = true;
+  } else if (!activeTopic) {
+    topicRenameName.dataset.key = '';
   }
 
   if (searchHintsEl) {
@@ -1291,10 +1534,38 @@ function renderTopicsAndHints() {
   }
 }
 
+topicRename.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const key = state.manualTopic;
+  if (!key) return;
+  const status = document.getElementById('topic-rename-status');
+  const submit = topicRename.querySelector('button');
+  submit.disabled = true;
+  try {
+    const response = await fetch('api/topics/rename', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({key,label:topicRenameName.value}),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const result = await response.json();
+    if (state.manualTopic === key) state.manualTopic = result.key;
+    await loadForest();
+    renderTopicsAndHints();
+    await runSearch();
+    if (state.selectedId) await loadInspector(state.selectedId);
+    resetRegistry();
+    void pollStatus();
+  } catch (error) {
+    if (state.manualTopic !== key) return;
+    status.textContent = error.message || 'Не удалось переименовать тему.';
+    status.hidden = false;
+  } finally { submit.disabled = false; }
+});
+
 function syncTopicVisualFilter() {
   const filtered = applyTableFiltersAndSort(state.hits);
   const isFiltered = Boolean(
-    state.query.trim() || state.species || state.grove || state.subfolder || state.topic || state.onlyDups || state.onlyVersions || state.minSize > 0 || state.dateFilter !== 'all'
+    state.query.trim() || state.species || state.grove || state.subfolder || state.topic || state.manualTopic || state.onlyDups || state.onlyVersions || state.minSize > 0 || state.dateFilter !== 'all'
   );
   thicket.setSearchHits(filtered, isFiltered);
   fpv.setSearchHits(filtered, isFiltered);
@@ -1302,10 +1573,12 @@ function syncTopicVisualFilter() {
 
 if (topicListEl) {
   topicListEl.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-topic]');
+    const btn = e.target.closest('button[data-topic],button[data-manual-topic]');
     if (!btn) return;
     const t = btn.dataset.topic || '';
     state.topic = state.topic === t ? '' : t;
+    const manual = btn.dataset.manualTopic || '';
+    state.manualTopic = state.manualTopic === manual ? '' : manual;
     runSearch();
     syncTopicVisualFilter();
     renderTopicsAndHints();
@@ -1315,6 +1588,7 @@ if (topicListEl) {
 if (topicClearBtn) {
   topicClearBtn.addEventListener('click', () => {
     state.topic = '';
+    state.manualTopic = '';
     runSearch();
     syncTopicVisualFilter();
     renderTopicsAndHints();
@@ -1457,51 +1731,13 @@ if (mobileNavBtn && lesNav) {
   });
 }
 
-const sourceIndex = document.getElementById('source-index');
-const sourceFolder = document.getElementById('source-folder');
-const indexedPanel = document.getElementById('indexed-results');
-let searchModule;
-async function switchSource(indexed, dataset = '') {
-  lesNav.classList.remove('mobile-open');
-  mobileNavBtn.setAttribute('aria-expanded', 'false');
-  state.indexedMode = indexed;
-  ++searchGeneration;
-  document.body.classList.toggle('indexed-mode', indexed);
-  sourceFolder.setAttribute('aria-pressed', String(!indexed));
-  sourceIndex.setAttribute('aria-current', indexed ? 'page' : 'false');
-  indexedPanel.hidden = !indexed;
-  if (!indexed) {
-    els.searchInput.removeAttribute('form');
-    els.searchInput.value = state.query;
-    history.replaceState(null, '', location.pathname);
-    await runSearch();
-    return;
-  }
-  els.searchInput.setAttribute('form', 'lab-form');
-  try {
-    searchModule ??= import('/qdrant-visualizer/search.js');
-    await searchModule;
-    if (!state.indexedMode) return;
-    if (dataset) document.getElementById('lab-dataset').value = dataset;
-    if (els.searchInput.value.trim()) document.getElementById('lab-form').requestSubmit();
-    else {
-      const params = new URLSearchParams({ source: 'index' });
-      if (dataset) params.set('dataset', dataset);
-      history.replaceState(null, '', '?' + params);
-    }
-    els.searchInput.focus();
-  } catch {
-    searchModule = null;
-    document.getElementById('lab-status').textContent = 'Не удалось открыть поиск по наборам.';
-  }
-}
 if (embedded) {
-  sourceIndex.addEventListener('click', event => { event.preventDefault(); void switchSource(true); });
-  sourceFolder.onclick = () => void switchSource(false);
-  const params = new URLSearchParams(location.search);
-  if (params.get('source') === 'index') void switchSource(true, params.get('dataset') || '');
+  state.query = searchLink.get('q') || '';
+  if (state.query) {
+    els.searchInput.value = state.query;
+    scheduleSearch();
+  }
 } else {
-  sourceFolder.disabled = true;
   void loadRagContext();
 }
 
@@ -1581,9 +1817,22 @@ if (inspAskForm && inspAskInput && inspAskResult && inspAskSubmit) {
       }
       if (data.engineering_excerpt) parts.push(renderEngineeringExcerpt(data.engineering_excerpt));
       if (Array.isArray(data.citations) && data.citations.length) {
-        const citations = '<ul class="ask-citations">' + data.citations.map((c) =>
-          `<li><strong>[${c.index}] ${escapeHtml(c.locator)}</strong><p>${escapeHtml(c.text)}</p></li>`
-        ).join('') + '</ul>';
+        const citations = '<ul class="ask-citations">' + data.citations.map((c) => {
+          const label = escapeHtml(c.locator);
+          let location = label;
+          if (/^[a-f0-9]{64}$/.test(data.source_sha256)) {
+            const raw = `api/file/${id}/raw?sha256=${data.source_sha256}`;
+            if (Number.isSafeInteger(c.page) && c.page > 0) {
+              location = `<a href="${raw}#page=${c.page}" target="_blank" rel="noopener">${label}</a>`;
+            } else if (Number.isSafeInteger(c.archive_member) && c.archive_member >= 0) {
+              location = `<a href="${raw}&amp;member=${c.archive_member}">${label}</a>`;
+            } else if (c.section_address) {
+              location = '<a href="' + raw + '&amp;attachment=true">' + label + '</a>'
+                + ` <small>${escapeHtml(c.section_address)}</small>`;
+            }
+          }
+          return `<li><strong>[${c.index}] ${location}</strong><p>${escapeHtml(c.text)}</p></li>`;
+        }).join('') + '</ul>';
         parts.push(data.engineering_excerpt
           ? `<details class="ask-details"><summary>Все цитаты</summary>${citations}</details>`
           : citations);

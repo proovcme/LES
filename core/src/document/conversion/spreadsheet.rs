@@ -96,7 +96,9 @@ fn xlsx(bytes: &[u8], limit: u32, capture: bool, folder: bool) -> Result<Vec<She
     }
     let mut output = Vec::new();
     let mut retained = 0;
-    let sheets = sheets.into_iter().filter(|sheet| sheet.typ == SheetType::WorkSheet);
+    let sheets = sheets
+        .into_iter()
+        .filter(|sheet| sheet.typ == SheetType::WorkSheet);
     for sheet in sheets.take(if folder { 20 } else { 512 }) {
         let mut reader = book
             .worksheet_cells_reader(&sheet.name)
@@ -180,7 +182,9 @@ fn xls(bytes: &[u8], limit: u32, capture: bool, folder: bool) -> Result<Vec<Shee
     }
     let mut output = Vec::new();
     let mut retained = 0;
-    let sheets = sheets.into_iter().filter(|sheet| sheet.typ == SheetType::WorkSheet);
+    let sheets = sheets
+        .into_iter()
+        .filter(|sheet| sheet.typ == SheetType::WorkSheet);
     for sheet in sheets.take(if folder { 20 } else { 512 }) {
         let range = book.worksheet_range(&sheet.name).map_err(|_| INVALID)?;
         let (last_row, last_col) = range.end().unwrap_or((0, 0));
@@ -249,8 +253,13 @@ fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<(Vec<She
     }
     let folder = request["view"] == "folder";
     let ragged = folder || request["allow_ragged"] == true;
-    let delimiter = match request["delimiter"].as_str()
-        .unwrap_or_else(|| if folder { csv_delimiter(&text) } else { "," }) {
+    let delimiter = match request["delimiter"].as_str().unwrap_or_else(|| {
+        if folder {
+            csv_delimiter(&text)
+        } else {
+            ","
+        }
+    }) {
         "," => ',',
         ";" => ';',
         "\t" => '\t',
@@ -327,9 +336,7 @@ fn csv(bytes: &[u8], name: &str, request: &Value, limit: u32) -> Result<(Vec<She
     }
     if count <= limit && (!row.is_empty() || !cell.is_empty() || closed) {
         row.push(cell);
-        if row.len() > 512
-            || width.is_some_and(|w| row.len() > w && !ragged)
-        {
+        if row.len() > 512 || width.is_some_and(|w| row.len() > w && !ragged) {
             return Err("CSV_ROW_WIDTH_INVALID");
         }
         rows.insert(count, row);
@@ -487,7 +494,11 @@ fn render(sheet: &Sheet, request: &Value, limit: usize, csv: bool) -> Result<(St
 }
 pub(super) fn read(bytes: &[u8], suffix: &str, path: &Path, request: &Value) -> Result<Value> {
     let folder = request["view"] == "folder";
-    let limit = if folder { 400 } else { setting(request, "read_rows", 2000, 1, 20_000)? };
+    let limit = if folder {
+        400
+    } else {
+        setting(request, "read_rows", 2000, 1, 20_000)?
+    };
     let capture = match request["view"].as_str().unwrap_or("markdown") {
         "markdown" => false,
         "tables" | "folder" => true,
@@ -525,7 +536,12 @@ pub(super) fn read(bytes: &[u8], suffix: &str, path: &Path, request: &Value) -> 
                 text.push_str(&sheet.name);
                 text.push('\n');
                 for row in sheet.rows.values() {
-                    for cell in row.iter().take(30).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    for cell in row
+                        .iter()
+                        .take(30)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                    {
                         text.push_str(cell);
                         text.push(' ');
                     }

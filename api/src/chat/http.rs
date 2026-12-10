@@ -68,6 +68,7 @@ async fn execute(
     saved: Value,
     sink: Sink,
     caller: Option<String>,
+    folder_access: bool,
 ) -> Result<Value> {
     if saved["created"] != true {
         if saved["status"] == "completed" {
@@ -81,7 +82,14 @@ async fn execute(
     let result = {
         let run = Box::pin(tokio::time::timeout(
             Duration::from_secs(660),
-            runner::run(context, &mut request, &mut journal, &sink, caller),
+            runner::run(
+                context,
+                &mut request,
+                &mut journal,
+                &sink,
+                caller,
+                folder_access,
+            ),
         ));
         match select(run, Box::pin(sender.closed())).await {
             Either::Left((Ok(value), _)) => value,
@@ -127,7 +135,7 @@ pub async fn handle(context: Arc<Context>, request: Request) -> Response {
     {
         return crate::error(StatusCode::NOT_FOUND, "Not Found");
     }
-    handle_turn(context, request, None).await
+    handle_turn(context, request, None, false).await
 }
 
 pub async fn handle_public(context: Arc<Context>, request: Request) -> Response {
@@ -164,13 +172,21 @@ pub async fn handle_public(context: Arc<Context>, request: Request) -> Response 
             "Отправьте запрос чата в формате JSON.",
         )
     } else {
-        handle_turn(context, request, Some(caller)).await
+        let folder_access = crate::auth::authorize(&context, request.headers(), true)
+            .await
+            .is_ok();
+        handle_turn(context, request, Some(caller), folder_access).await
     };
     response.headers_mut().extend(cors);
     response
 }
 
-async fn handle_turn(context: Arc<Context>, request: Request, caller: Option<String>) -> Response {
+async fn handle_turn(
+    context: Arc<Context>,
+    request: Request,
+    caller: Option<String>,
+    folder_access: bool,
+) -> Response {
     let streaming = matches!(request.uri().path(), STREAM | PUBLIC_STREAM);
     if request.headers().get_all("idempotency-key").iter().count() > 1 {
         return failed("CHAT_REQUEST_KEY_INVALID".into());
@@ -207,7 +223,14 @@ async fn handle_turn(context: Arc<Context>, request: Request, caller: Option<Str
     if !streaming {
         // Poll execution and drain progress together. JSON uses exactly the same
         // backpressure, persistence and provider path as streaming.
-        let run = Box::pin(execute(context, request, saved, sink, caller));
+        let run = Box::pin(execute(
+            context,
+            request,
+            saved,
+            sink,
+            caller,
+            folder_access,
+        ));
         let drain = Box::pin(async move { while receiver.recv().await.is_some() {} });
         let value = match select(run, drain).await {
             Either::Left((value, _)) => value,
@@ -219,7 +242,7 @@ async fn handle_turn(context: Arc<Context>, request: Request, caller: Option<Str
         };
     }
     tokio::spawn(async move {
-        match execute(context, request, saved, sink.clone(), caller).await {
+        match execute(context, request, saved, sink.clone(), caller, folder_access).await {
             Ok(value) => {
                 let _ = sink.emit("final", value).await;
             }
