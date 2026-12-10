@@ -28,6 +28,7 @@ Connect one or more local folders. LES keeps the catalog and extracted text in l
 | Task | How it works |
 | --- | --- |
 | Find a file or archive member | Search covers names and content, including Office documents, EPUB and FB2 books, presentations, EML messages, and files inside ZIP and other archives. An archive’s file card shows how much was read. |
+| Browse the file register | Open the register above the file list. It previews summaries and topics, including those for files with no extracted table rows. |
 | Build a consolidated register | After indexing, LES shows extracted rows, source locations, and file summaries. Download the register as CSV. |
 | Group documents by topic | LES suggests topics based on content. Add your own topics, browse related documents, and rename a topic across the group. |
 | Ask about part of an archive | Select the connected folders in chat. LES includes relevant register rows and excerpts, with links to the originals. Answers require an assigned model. |
@@ -41,12 +42,12 @@ Connect one or more local folders. LES keeps the catalog and extracted text in l
 
 ![Answer from one selected folder with a link to a register row](assets/screenshots/forest-chat-1001.png)
 
-[Excel row citation](assets/screenshots/forest-citation-1001.png) · [Search inside a ZIP archive](assets/screenshots/forest-archive-1001.png) · [Knowledge Forest guide and format limits in Russian](docs/UNIFIED_FOREST.md)
+[File register](assets/screenshots/forest-files-1001.png) · [Excel row citation](assets/screenshots/forest-citation-1001.png) · [Search inside a ZIP archive](assets/screenshots/forest-archive-1001.png) · [Knowledge Forest guide and format limits in Russian](docs/UNIFIED_FOREST.md)
 
 ## Forest through MCP
 
 - `list_forest_folders` lists connected folder IDs. Pass them to `search_workspace` to limit search to those folders.
-- `read_forest_registry` exports saved register rows with source locations and links. Keep following `next_cursor` until the export is complete.
+- `read_forest_registry` lists every file in the selected folders and exports saved register rows with source locations and links. Keep following `next_cursor` until the export is complete.
 - `read_forest_file_metadata` returns the saved file summary and both suggested and manually assigned topics.
 
 These Forest tools are read-only and available to the instance administrator. [Tool contract in Russian](docs/modules/native-source-mcp.md#подключённые-папки-фореста) · [Build 1001 verification in Russian](docs/acceptance/forest-mcp-1001.md)
