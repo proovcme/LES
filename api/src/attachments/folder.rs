@@ -1,5 +1,28 @@
 use super::*;
 
+pub(crate) async fn save_folder_source(
+    context: &Context,
+    source: les_forest::SelectedOriginal,
+    caller: &str,
+) -> Result<Value> {
+    let scratch = super::upload::scratch(context).await?;
+    let settings = policy(context).await?;
+    let caller = caller.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<Value> {
+        let path = scratch.join(format!("native-{}.json", les_core::chat_attachments::new_id()?));
+        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path)
+            .map_err(|_| "ATTACHMENT_STORE_UNAVAILABLE")?;
+        let _guard = super::upload::Temporary(path.clone());
+        serde_json::to_writer(&mut file, &source).map_err(|_| "ATTACHMENT_STORE_UNAVAILABLE")?;
+        drop(file);
+        let label = "folder-source.json";
+        let claim = les_core::chat_attachments::claim(&path, label, &caller, None, "folder_source")?;
+        let receipt = json!({"attachment_id":claim.ident,"name":source.name,"mode":"read","kind":"folder_source"});
+        les_core::chat_attachments::cleanup(&settings.root, settings.age)?;
+        Ok(les_core::chat_attachments::save_upload(&settings.root, &path, label, &claim, &receipt)?)
+    }).await.map_err(|_| "ATTACHMENT_STORE_UNAVAILABLE".to_owned())?
+}
+
 pub(super) fn reparse(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {

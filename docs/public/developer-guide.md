@@ -4,7 +4,7 @@ Prepare the locked environment once. Windows development uses Python 3.13,
 uv, Rust, Make, and Node.js/npm. Installer builds also need NSIS.
 
 ```powershell
-uv sync --frozen --extra mcp
+uv sync --frozen --extra mcp --python 3.13
 git config --local core.hooksPath .githooks
 make pre-push
 ```
@@ -25,8 +25,12 @@ tests. Presence of a native asset determines whether its integration tests run.
 
 For a local native smoke test on another platform, use that platform's API
 and core binaries from the same commit. The PDF fixtures use the platform's
-PDFium from the locked Python environment. Run the independent Unicode 15.1
-comparison with Python 3.13, which supplies the matching Unicode data.
+PDFium from the locked Python environment. The full `make test` suite uses
+an installed Python 3.13, whose Unicode 15.1 tables serve as the independent
+oracle, and checks the locked MCP test SDK before running the suite.
+If you set `UV_PROJECT_ENVIRONMENT`, use an environment for this checkout.
+Use `UV_NO_SYNC=1` only after preparing that environment with the sync command
+above.
 
 ## Push and merge
 

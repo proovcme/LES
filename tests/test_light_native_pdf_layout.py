@@ -12,7 +12,7 @@ from tests.test_light_native_chat_turn import native_turn
 from tests.test_light_native_api import wait_for
 
 
-def grid(path,transform=False,thick=False,quantity='17.25',continuation=False,unit='pcs'):
+def grid(path,transform=False,thick=False,quantity='17.25',continuation=False,unit='pcs',rotate=False):
     xs=[20,70,190,240,290];ys=[160,190,220,250,280]
     cells=[['Position','Item','Unit','Quantity'],['1','Alpha item',unit,quantity],['2','Beta item','m','23.50']]
     ops=['q 0.8 0 0 0.8 15 20 cm'] if transform else []
@@ -25,6 +25,7 @@ def grid(path,transform=False,thick=False,quantity='17.25',continuation=False,un
             ops.append(f'BT /F1 8 Tf {xs[col]+3} {266-row*30} Td ({values[col]}) Tj ET')
     if continuation:ops.append('BT /F1 8 Tf 73 226 Td (continued description) Tj ET')
     if transform:ops.append('Q')
+    if rotate:ops=['q 0 1 -1 0 300 0 cm',*ops,'Q']
     return write_pdf(path,['\n'.join(ops).encode('ascii')])
 
 

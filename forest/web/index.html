@@ -44,7 +44,6 @@
       </div>
 
       <div class="nav-folder-box">
-        <div class="workspace-sources" aria-label="Где искать"><button id="source-folder" type="button" aria-pressed="true">Папка на диске</button><a id="source-index" data-les-route="/qdrant-visualizer/search.html" href="/qdrant-visualizer/search.html">Наборы ЛЕС</a></div>
         <div class="root-row">
           <select id="root-select" class="root-select" aria-label="Текущая папка"><option value="">Выберите папку…</option></select>
           <button id="add-folder-btn" type="button" class="add-folder-btn" title="Подключить любую папку на диске (Windows / macOS / Linux)" aria-label="Выбрать папку">+</button>
@@ -57,6 +56,11 @@
           <button id="topic-clear" type="button" class="sidebar-clear hidden" title="Сбросить тему">Сброс</button>
         </summary>
         <div id="topic-list" class="topic-list"></div>
+        <form id="topic-rename" hidden>
+          <input id="topic-rename-name" aria-label="Новое имя темы" maxlength="80" required />
+          <button type="submit" class="quiet-btn">Переименовать</button>
+          <p id="topic-rename-status" role="status" hidden></p>
+        </form>
       </details>
 
       <details class="nav-disclosure">
@@ -197,20 +201,21 @@
 
     <div class="workspace">
       <main class="stage">
-        <section id="indexed-results" aria-label="Поиск по индексированным наборам" hidden>
-          <form id="lab-form">
-            <label>Набор <select id="lab-dataset"><option value="">Все наборы</option></select></label>
-            <label>Искать по <select id="lab-mode"><option value="passages">Содержимому</option><option value="documents">Имени и пути</option></select></label>
-            <button type="submit" class="quiet-btn" id="lab-submit">Найти</button>
-            <a href="/qdrant-visualizer/index.html">Карта наборов</a>
-          </form>
-          <p id="index-availability" hidden>Доступен поиск по именам в каталоге. Для поиска по содержимому запустите ЛЕС с Qdrant.</p>
-          <p id="lab-status" role="status">Введите запрос в строке поиска.</p>
-          <div id="lab-results"></div><button id="lab-more" type="button" class="quiet-btn" hidden>Ещё результаты</button>
-        </section>
         <!-- VIEW 1: TABLE -->
         <section id="view-table" class="view active">
           <div class="table-wrap">
+            <details id="folder-registry" class="ask-details" hidden>
+              <summary id="folder-registry-title">Сводный реестр</summary>
+              <p id="folder-registry-coverage"></p>
+              <a id="folder-registry-download" class="quiet-btn" download="forest-registry.csv">Скачать реестр CSV</a>
+              <div id="folder-registry-preview"></div>
+            </details>
+            <section id="indexed-results" aria-label="Совпадения в наборах ЛЕС" hidden>
+              <h2 id="indexed-results-title">В наборах ЛЕС</h2>
+              <div id="lab-results"></div>
+              <button id="lab-more" type="button" class="quiet-btn" hidden>Ещё из наборов</button>
+            </section>
+            <h2 id="folder-results-heading" hidden>В текущей папке</h2>
             <table class="results-table">
               <thead>
                 <tr>
@@ -287,7 +292,14 @@
           <button id="insp-goto-3d" class="action-btn">В 3D</button>
         </div>
 
+        <p id="insp-action-status" class="insp-summary" role="status" hidden></p>
         <div id="insp-meta" class="insp-meta"></div>
+
+        <section id="insp-project" class="insp-section hidden">
+          <h3>Проектные данные</h3>
+          <p id="insp-project-status" class="insp-summary" hidden>Достигнут предел данных карточки.</p>
+          <div id="insp-project-result"></div>
+        </section>
 
         <div id="insp-coverage-box" class="insp-section hidden">
           <h3>Охват чтения</h3>
@@ -299,13 +311,23 @@
           <p id="insp-summary" class="insp-summary"></p>
         </div>
 
+        <details id="insp-topics" class="insp-section">
+          <summary>Темы файла</summary>
+          <p id="insp-suggested-topic" class="insp-summary" hidden></p>
+          <form id="insp-topics-form" class="insp-ask-form">
+            <input id="insp-topics-input" aria-label="Темы через запятую" placeholder="Темы через запятую" maxlength="980" />
+            <button type="submit" class="action-btn">Сохранить</button>
+          </form>
+          <p id="insp-topics-status" class="insp-summary" role="status" hidden></p>
+        </details>
+
         <div id="insp-ask-section" class="insp-section">
           <h3>Спросить по этому файлу</h3>
           <form id="insp-ask-form" class="insp-ask-form">
             <input id="insp-ask-input" type="text" placeholder="Задайте вопрос по выбранному оригиналу…" autocomplete="off" />
             <button id="insp-ask-submit" type="submit" class="action-btn primary">Спросить</button>
           </form>
-          <div id="insp-ask-result" class="insp-ask-result hidden"></div>
+          <div id="insp-ask-result" class="insp-ask-result hidden" aria-live="polite"></div>
         </div>
 
         <div id="insp-media" class="insp-media hidden"></div>

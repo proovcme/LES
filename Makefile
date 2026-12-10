@@ -3,6 +3,7 @@
 
 PYTEST_BASETEMP ?= .test-tmp
 PKGS := backend proxy tools
+TEST_PYTHON := uv run --python 3.13 --no-python-downloads --frozen --extra mcp python
 
 LIGHT_TESTS := $(wildcard tests/test_light_*.py)
 LIGHT_TESTS += tests/test_dataset_deletion_service.py
@@ -44,9 +45,10 @@ pre-push: verify-fast public-check
 	uv run python -m pytest --basetemp=$(PYTEST_BASETEMP)/pre-push -q $(PRE_PUSH_TESTS)
 
 test:
-	uv run python tools/build_light_frontend.py --check
-	uv run python tools/code_runtime_map.py --check
-	uv run --frozen --extra mcp python -m pytest --basetemp=$(PYTEST_BASETEMP)/test -q --durations=20 $(CURRENT_TESTS)
+	$(TEST_PYTHON) -c "from mcp.server.fastmcp import FastMCP"
+	$(TEST_PYTHON) tools/build_light_frontend.py --check
+	$(TEST_PYTHON) tools/code_runtime_map.py --check
+	$(TEST_PYTHON) -m pytest --basetemp=$(PYTEST_BASETEMP)/test -q --durations=20 $(CURRENT_TESTS)
 
 test-mail:
 	uv run python -m pytest --basetemp=$(PYTEST_BASETEMP)/mail -q --durations=15 $(MAIL_TESTS)

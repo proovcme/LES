@@ -11,7 +11,10 @@ from urllib.request import urlopen
 
 from websockets.sync.client import connect
 
-from test_forest import BINARY, Server
+if __package__:
+    from .test_forest import BINARY, Server
+else:
+    from test_forest import BINARY, Server
 
 
 def wait_for(check):

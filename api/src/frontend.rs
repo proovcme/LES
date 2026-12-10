@@ -221,6 +221,18 @@ fn response(status: StatusCode, body: Body) -> Response {
     response
 }
 
+pub fn forest_search_link(request: &Request) -> Option<Response> {
+    let destination = request.uri().query().map_or_else(
+        || "/folders/".to_owned(),
+        |query| format!("/folders/?{query}"),
+    );
+    let mut redirect = response(StatusCode::TEMPORARY_REDIRECT, Body::empty());
+    redirect
+        .headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_str(&destination).ok()?);
+    Some(redirect)
+}
+
 pub fn forest(request: &Request) -> Option<Response> {
     let asset = request.uri().path().strip_prefix("/qdrant-visualizer/")?;
     if !matches!(*request.method(), Method::GET | Method::HEAD) {

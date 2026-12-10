@@ -1765,6 +1765,18 @@
     },
     {
       "inbound": [],
+      "lines": 401,
+      "module": "docs.acceptance.forest-search-probe-984",
+      "outbound": [
+        "proxy/services/model_connection_contracts.py",
+        "tests/test_light_native_api.py",
+        "tests/test_light_native_chat_turn.py"
+      ],
+      "path": "docs/acceptance/forest-search-probe-984.py",
+      "status": "DORMANT_CANDIDATE"
+    },
+    {
+      "inbound": [],
       "lines": 52,
       "module": "docs.acceptance.search-coverage-970.probe",
       "outbound": [],
@@ -1772,24 +1784,32 @@
       "status": "DORMANT_CANDIDATE"
     },
     {
-      "inbound": [],
-      "lines": 133,
+      "inbound": [
+        "tests/test_light_native_chat_turn.py"
+      ],
+      "lines": 136,
       "module": "forest.tests.browser_journey",
-      "outbound": [],
+      "outbound": [
+        "forest/tests/test_forest.py"
+      ],
       "path": "forest/tests/browser_journey.py",
-      "status": "DORMANT_CANDIDATE"
+      "status": "TEST_OR_TOOL_ONLY"
     },
     {
       "inbound": [],
-      "lines": 112,
+      "lines": 264,
       "module": "forest.tests.native_browser_journey",
-      "outbound": [],
+      "outbound": [
+        "tests/pdf_fixtures.py"
+      ],
       "path": "forest/tests/native_browser_journey.py",
       "status": "DORMANT_CANDIDATE"
     },
     {
-      "inbound": [],
-      "lines": 311,
+      "inbound": [
+        "forest/tests/browser_journey.py"
+      ],
+      "lines": 326,
       "module": "forest.tests.test_forest",
       "outbound": [],
       "path": "forest/tests/test_forest.py",
@@ -3622,6 +3642,7 @@
     {
       "inbound": [
         "backend/embedding_client.py",
+        "docs/acceptance/forest-search-probe-984.py",
         "proxy/services/canonical_route_service.py",
         "proxy/services/chat_inference_service.py",
         "proxy/services/local_model_http.py",
@@ -5033,6 +5054,7 @@
     },
     {
       "inbound": [
+        "forest/tests/native_browser_journey.py",
         "tests/test_light_chat_sections.py",
         "tests/test_light_format_worker.py",
         "tests/test_light_native_api.py",
@@ -5204,7 +5226,7 @@
     },
     {
       "inbound": [],
-      "lines": 180,
+      "lines": 183,
       "module": "tests.test_forest_visualizer",
       "outbound": [
         "backend/rag_config.py",
@@ -5584,7 +5606,7 @@
       "inbound": [
         "tests/test_light_resource_memory.py"
       ],
-      "lines": 236,
+      "lines": 239,
       "module": "tests.test_light_format_worker",
       "outbound": [
         "backend/external_scan.py",
@@ -5793,6 +5815,7 @@
     },
     {
       "inbound": [
+        "docs/acceptance/forest-search-probe-984.py",
         "tests/test_chat_mail_query.py",
         "tests/test_light_collection_safety.py",
         "tests/test_light_native_batch_api.py",
@@ -5819,7 +5842,7 @@
         "tests/test_light_native_table_publication.py",
         "tests/test_light_native_word_window.py"
       ],
-      "lines": 1049,
+      "lines": 1871,
       "module": "tests.test_light_native_api",
       "outbound": [
         "backend/workspace_native.py",
@@ -5828,7 +5851,10 @@
         "proxy/services/model_connection_registry_service.py",
         "proxy/services/model_execution_preset_service.py",
         "tests/pdf_fixtures.py",
-        "tests/test_light_native_document.py"
+        "tests/test_light_native_chat_turn.py",
+        "tests/test_light_native_document.py",
+        "tests/test_light_native_format_conversion.py",
+        "tests/test_light_native_pdf_layout.py"
       ],
       "path": "tests/test_light_native_api.py",
       "status": "TEST_OR_TOOL_ONLY"
@@ -5924,7 +5950,9 @@
     },
     {
       "inbound": [
+        "docs/acceptance/forest-search-probe-984.py",
         "tests/test_chat_mail_query.py",
+        "tests/test_light_native_api.py",
         "tests/test_light_native_attachments.py",
         "tests/test_light_native_context_control.py",
         "tests/test_light_native_conversation.py",
@@ -5946,16 +5974,18 @@
         "tests/test_light_native_word_window.py",
         "tools/evaluate_part_reader_chat.py"
       ],
-      "lines": 461,
+      "lines": 765,
       "module": "tests.test_light_native_chat_turn",
       "outbound": [
         "backend/light_qdrant_runtime.py",
+        "forest/tests/browser_journey.py",
         "proxy/services/model_connection_contracts.py",
         "proxy/services/model_connection_registry_service.py",
         "tests/native_batch_fixtures.py",
         "tests/pdf_fixtures.py",
         "tests/test_light_native_api.py",
-        "tests/test_light_native_intake_execution.py"
+        "tests/test_light_native_intake_execution.py",
+        "tests/test_light_native_pdf_layout.py"
       ],
       "path": "tests/test_light_native_chat_turn.py",
       "status": "TEST_OR_TOOL_ONLY"
@@ -6025,7 +6055,7 @@
     },
     {
       "inbound": [],
-      "lines": 104,
+      "lines": 125,
       "module": "tests.test_light_native_dispatch_sources",
       "outbound": [
         "backend/native_core.py",
@@ -6200,7 +6230,9 @@
       "status": "TEST_OR_TOOL_ONLY"
     },
     {
-      "inbound": [],
+      "inbound": [
+        "tests/test_light_native_api.py"
+      ],
       "lines": 276,
       "module": "tests.test_light_native_format_conversion",
       "outbound": [
@@ -6470,9 +6502,11 @@
     },
     {
       "inbound": [
+        "tests/test_light_native_api.py",
+        "tests/test_light_native_chat_turn.py",
         "tests/test_light_native_parser_pipeline.py"
       ],
-      "lines": 279,
+      "lines": 280,
       "module": "tests.test_light_native_pdf_layout",
       "outbound": [
         "proxy/services/model_connection_contracts.py",
@@ -6596,7 +6630,7 @@
     },
     {
       "inbound": [],
-      "lines": 1271,
+      "lines": 1303,
       "module": "tests.test_light_native_retrieval_modes",
       "outbound": [
         "proxy/services/model_connection_contracts.py",
@@ -8017,7 +8051,7 @@
       "inbound": [
         "tests/test_light_native_api_contract.py"
       ],
-      "lines": 171,
+      "lines": 173,
       "module": "tools.native_api_contract",
       "outbound": [
         "tools/__init__.py"
@@ -8163,9 +8197,9 @@
     "parse_warnings": 0,
     "product_reachable": 100,
     "registered_api_routes": 0,
-    "test_or_tool_only": 372,
-    "tracked_python_files": 478,
-    "tracked_python_lines": 96725
+    "test_or_tool_only": 373,
+    "tracked_python_files": 479,
+    "tracked_python_lines": 98484
   },
   "warnings": []
 }

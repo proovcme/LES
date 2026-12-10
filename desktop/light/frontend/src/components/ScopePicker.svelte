@@ -5,8 +5,12 @@
   import Modal from './Modal.svelte';
   let { scope, datasets, save, close }: { scope: Scope; datasets: Dataset[]; save: (value: Scope) => Promise<void>; close: () => void } = $props();
   const keepCurrent = $derived(scope.project_ids.length > 0 || scope.selected_sources_only);
-  let kind = $state(untrack(() => scope.document_ids?.length ? 'documents' : keepCurrent ? 'current' : scope.dataset_ids.length ? 'datasets' : scope.scope_type === 'all' ? 'all' : 'none'));
+  let kind = $state(untrack(() => scope.document_ids?.length ? 'documents' : keepCurrent ? 'current' : scope.dataset_ids.length ? 'datasets' : ['all', 'folders'].includes(scope.scope_type) ? scope.scope_type : 'none'));
   let selected = $state(untrack(() => [...scope.dataset_ids])); let saving = $state(false); let error = $state('');
+  let roots = $state<string[]>([]);
+  let chosenRoots = $state(untrack(() => [...(scope.folder_roots ?? [])]));
+  let rootError = $state('');
+  let rootsLoading = $state(false);
   type Doc = { id: string; dataset_id: string; file_name: string };
   let pinned = $state<string[]>(untrack(() => [...(scope.document_ids ?? [])]));
   let known = $state<Record<string, Doc>>({});
@@ -14,6 +18,19 @@
   let query = $state(''); let offset = $state(0);
   let page = $state<{ documents: Doc[]; total: number }>({ documents: [], total: 0 });
   let loading = $state(false); let listError = $state('');
+  $effect(() => {
+    if (kind !== 'folders') return;
+    const abort = new AbortController();
+    rootsLoading = true; rootError = '';
+    request<string[]>('/folders/api/connected-roots', { signal: abort.signal }).then((value) => {
+      if (!abort.signal.aborted) {
+        roots = value;
+        chosenRoots = chosenRoots.filter((path) => roots.includes(path));
+      }
+    }).catch((failure) => { if (!abort.signal.aborted) rootError = errorMessage(failure); })
+      .finally(() => { if (!abort.signal.aborted) rootsLoading = false; });
+    return () => abort.abort();
+  });
   $effect(() => {
     if (kind !== 'documents' || !dataset) return;
     const params = new URLSearchParams({ dataset_id: dataset, q: query.trim(), offset: String(offset), limit: '25' });
@@ -41,7 +58,9 @@
         close(); return;
       }
       if (kind === 'datasets' && !selected.length) { error = 'Выберите хотя бы один набор.'; return; }
-      await save({ scope_type: kind as Scope['scope_type'], dataset_ids: kind === 'datasets' ? selected : [], project_ids: [], selected_sources_only: false });
+      if (kind === 'folders' && (rootsLoading || rootError || !chosenRoots.length)) { error = 'Выберите подключённую папку.'; return; }
+      await save({ scope_type: kind as Scope['scope_type'], dataset_ids: kind === 'datasets' ? selected : [], project_ids: [], selected_sources_only: false,
+        ...(kind === 'folders' ? { folder_roots: chosenRoots } : {}) });
       close();
     } catch (failure) { error = errorMessage(failure); }
     finally { saving = false; }
@@ -69,6 +88,13 @@
       {/if}
       <label class="option"><input type="radio" bind:group={kind} value="none" /><span><strong>Без набора документов</strong><small>Обычный диалог или чтение прикреплённого файла.</small></span></label>
       <label class="option"><input type="radio" bind:group={kind} value="all" /><span><strong>Все подключённые документы</strong><small>Лес найдёт подходящие источники сам.</small></span></label>
+      <label class="option"><input type="radio" bind:group={kind} value="folders" /><span><strong>Подключённые папки</strong><small>Поиск для локальной модели в выбранных папках.</small></span></label>
+      {#if kind === 'folders'}
+        {#if rootError}<p role="alert">{rootError}</p>{:else if rootsLoading}<p role="status">Загружаю папки…</p>
+        {:else}<div class="dataset-options">{#each roots as path (path)}
+          <label class="option" title={path}><input type="checkbox" bind:group={chosenRoots} value={path} /><span>{path.split(/[/\\]/).filter(Boolean).at(-1) || path}</span></label>
+        {:else}<p>Подключите папку в Лесу знаний.</p>{/each}</div>{/if}
+      {/if}
       <label class="option"><input type="radio" bind:group={kind} value="datasets" /><span><strong>Выбранные наборы</strong><small>Ограничить поиск документами по задаче.</small></span></label>
       {#if kind === 'datasets'}
         <div class="dataset-options">{#each datasets as dataset (dataset.id)}

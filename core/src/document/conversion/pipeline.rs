@@ -237,6 +237,9 @@ pub(super) fn prepare(
                 object_request["final_minimum"] = json!(0);
                 let mut metadata = route["metadata"].clone();
                 metadata["model_locator"] = card["model_locator"].clone();
+                if let Some(summary) = crate::project_data::index_summary(&card["project_data"]) {
+                    metadata["project_data"] = summary;
+                }
                 metadata["parent_id"] = json!(crate::sha256_hex(
                     format!(
                         "{dataset}:{file}:{source_hash}:{}",
@@ -377,6 +380,14 @@ pub(super) fn prepare(
     for node in &mut nodes {
         node["_les_file_typing"] = typing(table, role);
         node["payload"]["format_owner"] = json!("rust.format-dispatch.v1");
+        if node["payload"]["project_data"].is_null() {
+            if let Some(text) = node["text"].as_str() {
+                let parsed = crate::project_data::from_text(text);
+                if let Some(summary) = crate::project_data::index_summary(&parsed) {
+                    node["payload"]["project_data"] = summary;
+                }
+            }
+        }
     }
     let count = nodes.len();
     if let Some(spool) = request["node_spool"].as_str() {

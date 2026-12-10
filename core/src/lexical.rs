@@ -8,6 +8,24 @@ use std::sync::OnceLock;
 pub const LEGACY: &str = "les.lexical.v2";
 pub const SNOWBALL: &str = "les.lexical.v3";
 
+/// A query-only expansion for the folder index, which stores the original words.
+pub fn folder_search_stem(word: &str) -> Option<String> {
+    static STOPS: OnceLock<HashSet<String>> = OnceLock::new();
+    let stops = STOPS.get_or_init(|| {
+        let config: Value = serde_json::from_str(include_str!("../../config/lexical-v2.json"))
+            .expect("checked lexical settings");
+        config["stop_words"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(crate::unicode::lexical)
+            .collect()
+    });
+    let normalized = crate::unicode::lexical(word);
+    (!stops.contains(&normalized)).then(|| analyzed(&normalized, SNOWBALL).into_owned())
+}
+
 fn analyzed<'a>(word: &'a str, tokenizer: &str) -> Cow<'a, str> {
     if tokenizer == LEGACY {
         return Cow::Borrowed(stem(word));

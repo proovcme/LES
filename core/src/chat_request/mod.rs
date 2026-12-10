@@ -210,7 +210,37 @@ pub fn validate(input: &Value) -> Result<Value> {
             return Err("CHAT_SCOPE_INVALID");
         }
     }
+    if !valid_folder_scope(&request["scope"]) {
+        return Err("CHAT_SCOPE_INVALID");
+    }
     Ok(Value::Object(request))
+}
+pub(crate) fn valid_folder_scope(scope: &Value) -> bool {
+    if scope["scope_type"] != "folders" {
+        return scope.get("folder_roots").is_none();
+    }
+    if ["dataset_ids", "project_ids", "document_ids"]
+        .iter()
+        .any(|key| {
+            scope
+                .get(key)
+                .is_some_and(|ids| !ids.as_array().is_some_and(Vec::is_empty))
+        })
+        || scope["selected_sources_only"] == true
+    {
+        return false;
+    }
+    scope["folder_roots"].as_array().is_some_and(|roots| {
+        !roots.is_empty()
+            && roots.len() <= 32
+            && roots.iter().all(|root| {
+                root.as_str().is_some_and(|path| {
+                    !path.trim().is_empty()
+                        && path.len() <= 4096
+                        && !path.chars().any(char::is_control)
+                })
+            })
+    })
 }
 pub(crate) fn valid_document_ids(ids: &Value) -> bool {
     ids.as_array().is_some_and(|items| {

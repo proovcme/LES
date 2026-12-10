@@ -58,6 +58,27 @@ pub(super) fn line(a: (f64, f64), b: (f64, f64), h: &mut Vec<Line>, v: &mut Vec<
         });
     }
 }
+pub(super) fn unrotate_grid(
+    horizontal: Vec<Line>,
+    vertical: Vec<Line>,
+    turns: i32,
+) -> (Vec<Line>, Vec<Line>) {
+    let (mut h, mut v) = (Vec::new(), Vec::new());
+    for (lines, is_horizontal) in [(horizontal, true), (vertical, false)] {
+        for edge in lines {
+            let point = |along| {
+                if is_horizontal {
+                    super::unrotate(turns, along, edge.at)
+                } else {
+                    super::unrotate(turns, edge.at, along)
+                }
+            };
+            line(point(edge.start), point(edge.end), &mut h, &mut v);
+        }
+    }
+    (h, v)
+}
+
 fn merge(mut lines: Vec<Line>) -> Option<Vec<Line>> {
     if lines.len() > 20_000 {
         return None;
@@ -100,7 +121,7 @@ fn content(mut glyphs: Vec<Glyph>) -> String {
             text.push(g.c);
             previous = Some(g.order);
         }
-        return text.trim().replace('|', "\\|");
+        return text.trim().to_owned();
     }
     glyphs.sort_by(|a, b| {
         b.baseline
@@ -119,6 +140,11 @@ fn content(mut glyphs: Vec<Glyph>) -> String {
     let mut text = String::new();
     for (_, mut line) in lines {
         line.sort_by(|a, b| a.left.total_cmp(&b.left).then(a.order.cmp(&b.order)));
+        // Layers can paint the identical glyph over itself. Preserve repetition
+        // at distinct positions, including repeated values on separate lines.
+        line.dedup_by(|a, b| {
+            a.c == b.c && (a.left - b.left).abs() <= 0.3 && (a.baseline - b.baseline).abs() <= 0.3
+        });
         if !text.is_empty() {
             text.push(' ');
         }
@@ -140,9 +166,9 @@ fn content(mut glyphs: Vec<Glyph>) -> String {
             previous_order = Some(g.order);
         }
     }
-    text.trim().replace('|', "\\|")
+    text.trim().to_owned()
 }
-pub(super) fn reflow(glyphs: Vec<Glyph>, h: Vec<Line>, v: Vec<Line>) -> Option<String> {
+pub(super) fn reflow(glyphs: Vec<Glyph>, h: Vec<Line>, v: Vec<Line>) -> Option<super::PageLayout> {
     let v = merge(v)?;
     let h = merge(h)?;
     if h.len().saturating_mul(v.len()) > 2_000_000 {
@@ -230,21 +256,19 @@ pub(super) fn reflow(glyphs: Vec<Glyph>, h: Vec<Line>, v: Vec<Line>) -> Option<S
     if meaningful < 2 || assigned == 0 {
         return None;
     }
-    let mut output = String::from("[Ячейки PDF]\n");
-    for row in rows {
-        let values: Vec<_> = row.into_iter().map(|(_, _, g)| content(g)).collect();
-        if values.iter().all(String::is_empty) {
-            continue;
-        }
-        output.push('|');
-        output.push_str(&values.join("|"));
-        output.push_str("|\n");
-    }
-    if free.iter().any(|g| !g.c.is_whitespace()) {
-        output.push_str("\n[Вне сетки: связи с ячейками неизвестны]\n");
-        output.push_str(&content(free));
-    }
-    Some(output)
+    Some(super::PageLayout {
+        rows: rows
+            .into_iter()
+            .map(|row| {
+                let (columns, cells) = row
+                    .into_iter()
+                    .map(|(left, right, glyphs)| ((left, right), content(glyphs)))
+                    .unzip();
+                les_core::project_data::PdfGridRow { cells, columns }
+            })
+            .collect(),
+        outside: content(free),
+    })
 }
 
 #[cfg(test)]

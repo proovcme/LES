@@ -38,10 +38,9 @@ fn scope(value: &Value) -> Result<Value> {
         .ok_or_else(|| Failure::invalid("Invalid session scope"))?;
     let mut result = records::empty_scope();
     let allowed = result.as_object().unwrap();
-    if values
-        .keys()
-        .any(|key| key != "document_ids" && !allowed.contains_key(key))
-    {
+    if values.keys().any(|key| {
+        !matches!(key.as_str(), "document_ids" | "folder_roots") && !allowed.contains_key(key)
+    }) {
         return Err(Failure::invalid("Invalid session scope"));
     }
     result.as_object_mut().unwrap().extend(values.clone());
@@ -54,7 +53,9 @@ fn scope(value: &Value) -> Result<Value> {
     }
     if !matches!(
         result["scope_type"].as_str(),
-        Some("none" | "all" | "project" | "projects" | "dataset" | "datasets" | "mixed")
+        Some(
+            "none" | "all" | "project" | "projects" | "dataset" | "datasets" | "mixed" | "folders"
+        )
     ) {
         return Err(Failure::invalid("Invalid scope_type"));
     }
@@ -84,9 +85,14 @@ fn scope(value: &Value) -> Result<Value> {
     if !result["selected_sources_only"].is_boolean() {
         return Err(Failure::invalid("Invalid selected_sources_only"));
     }
-    if matches!(result["scope_type"].as_str(), Some("none" | "all"))
-        && (!result["project_ids"].as_array().unwrap().is_empty()
-            || !result["dataset_ids"].as_array().unwrap().is_empty())
+    if !crate::chat_request::valid_folder_scope(&result) {
+        return Err(Failure::invalid("Invalid folder_roots"));
+    }
+    if matches!(
+        result["scope_type"].as_str(),
+        Some("none" | "all" | "folders")
+    ) && (!result["project_ids"].as_array().unwrap().is_empty()
+        || !result["dataset_ids"].as_array().unwrap().is_empty())
     {
         return Err(Failure::invalid(
             "Scope type conflicts with selected sources",

@@ -324,6 +324,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Value> {
         Ok(())
     })?;
     let mut parts = Vec::new();
+    let mut sections = Vec::new();
     let mut sizes = 0;
     for (i, path) in order.iter().enumerate() {
         let xml = super::xml(&mut archive, path)?;
@@ -360,11 +361,16 @@ pub(super) fn read(bytes: &[u8]) -> Result<Value> {
                 text.push_str(&body);
             }
         }
+        sections.push(json!({"label":format!("Слайд {}", i + 1),"address":path,
+            "start":sizes + i * 2}));
         sizes += text.len();
         if sizes > super::MAX_TEXT {
             return Err("DOCUMENT_TEXT_LIMIT");
         }
         parts.push(text);
     }
-    Ok(json!({"text":parts.join("\n\n"),"slides":order.len(),"extractor":"les.presentation.v1"}))
+    Ok(
+        json!({"text":parts.join("\n\n"),"slides":order.len(),"extractor":"les.presentation.v1",
+        "sections":sections}),
+    )
 }

@@ -78,7 +78,7 @@ pub(super) async fn load(context: Arc<Context>, question: String) -> Result<Opti
             return Err("EMBEDDING_INDEX_MODEL_MISMATCH".into());
         }
         let dimension=cache["dimension"].as_u64().filter(|d|*d>0 && *d<=65536).ok_or("TRIAL_QUERY_CACHE_INVALID")? as usize;
-        let raw=packet(&cache,revision,&query_text(&settings,&question)?,dimension)?;
+        let raw=packet(&cache,revision,&settings.embedding_query(&question)?,dimension)?;
         eprintln!("{}",json!({"event":"edge_bm25_trial_cached_query","query_sha256":les_core::sha256_hex(question.as_bytes()),"dimension":dimension}));
         Ok(Some(raw))
     }).await.map_err(|_|"TRIAL_QUERY_CACHE_INVALID")?

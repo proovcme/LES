@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,7 +50,10 @@ fn fnv_hash(s: &str) -> u64 {
 }
 
 pub(crate) fn sha256_file(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
+    sha256_open_file(&mut File::open(path).ok()?)
+}
+
+pub(crate) fn sha256_open_file(file: &mut File) -> Option<String> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -159,6 +162,8 @@ fn refresh_semantic_layout(
 
 pub fn run_full_index(
     root: PathBuf,
+    roots: Vec<PathBuf>,
+    archive_scratch: PathBuf,
     db_conn: Arc<Mutex<Connection>>,
     vectors: Arc<RwLock<VectorIndex>>,
     neural: Arc<RwLock<NeuralIndex>>,
@@ -198,10 +203,24 @@ pub fn run_full_index(
     let mut raw_files: Vec<FileRecord> = Vec::with_capacity(4096);
     let has_ocr = find_ocr_binary().is_some();
 
-    for entry in WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
+    let multiple = roots.len() > 1;
+    let mut prefixes = HashSet::new();
+    let mut connected = Vec::new();
+    for path in &roots {
+        if path.canonicalize().ok().as_ref() != Some(path) || !path.is_dir() { continue; }
+        let name = path.file_name().and_then(|part| part.to_str()).unwrap_or("Папка");
+        let prefix = if !multiple {
+            None
+        } else if prefixes.insert(name.to_owned()) {
+            Some(name.to_owned())
+        } else {
+            Some((2..).map(|n| format!("{name} ({n})")).find(|label| prefixes.insert(label.clone())).unwrap())
+        };
+        connected.push((path, prefix));
+    }
+    let mut seen = HashSet::new();
+    for (source_root, prefix, entry) in connected.iter().flat_map(|(source_root, prefix)| {
+        WalkDir::new(source_root).follow_links(false).into_iter().filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
             if e.depth() > 0 && name.starts_with('.') {
                 return false;
@@ -210,13 +229,13 @@ pub fn run_full_index(
                 return false;
             }
             true
-        })
-        .flatten()
+        }).flatten().map(move |entry| (source_root, prefix, entry))
+    })
     {
         if is_stale() {
             return;
         }
-        if !entry.file_type().is_file() {
+        if !entry.file_type().is_file() || !seen.insert(entry.path().to_path_buf()) {
             continue;
         }
         let path = entry.path();
@@ -224,10 +243,15 @@ pub fn run_full_index(
             Ok(m) => m,
             Err(_) => continue,
         };
-        let rel = match path.strip_prefix(&root) {
+        let rel = match path.strip_prefix(source_root) {
             Ok(r) => r,
             Err(_) => continue,
         };
+        let logical_path;
+        let rel = if let Some(prefix) = prefix {
+            logical_path = Path::new(prefix).join(rel);
+            logical_path.as_path()
+        } else { rel };
         let rel_path = rel.to_string_lossy().to_string();
         let name = path
             .file_name()
@@ -259,12 +283,12 @@ pub fn run_full_index(
             .unwrap_or_default();
         let species = classify_species(&ext).to_string();
         let size = meta.len();
-        let mtime = meta
+        let modified = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let mtime = modified.as_secs() as i64;
 
         let age_days = ((now_ts - mtime).max(0) as f64) / 86400.0;
         let freshness = (1.0 / (1.0 + age_days / 180.0)).clamp(0.08, 1.0);
@@ -276,12 +300,14 @@ pub fn run_full_index(
         };
 
         let extract_limit = match ext.as_str() {
+            _ if crate::archive::supports_path(path) => crate::archive::MAX_ARCHIVE,
             "pdf" if readers.pdf.is_some() => 512 * 1024 * 1024,
             "doc" if readers.legacy_word.is_some() => 100 * 1024 * 1024,
             ext if readers.engineering(ext).is_some() => 1024 * 1024 * 1024,
             _ => 30 * 1024 * 1024,
         };
-        let extractable = is_text_extractable(&ext) || ext == "doc" && readers.legacy_word.is_some();
+        let extractable = is_text_extractable(&ext) || crate::archive::supports_path(path)
+            || ext == "doc" && readers.legacy_word.is_some();
         let text_status = if extractable && size > 0 && size <= extract_limit {
             "pending".to_string()
         } else if has_ocr && is_ocr_image(&ext) && size >= 8 * 1024 && size <= 25 * 1024 * 1024 {
@@ -301,6 +327,7 @@ pub fn run_full_index(
             species,
             size,
             mtime,
+            mtime_ns: modified.subsec_nanos(),
             hash: None,
             dup_group: None,
             dup_count: 1,
@@ -473,13 +500,17 @@ pub fn run_full_index(
 
     let total_files = raw_files.len();
     let total_size: u64 = raw_files.iter().map(|f| f.size).sum();
-    let text_total = raw_files.iter().filter(|f| f.text_status == "pending").count();
-    let ocr_total = raw_files.iter().filter(|f| f.text_status == "ocr_pending").count();
+    let recipe = format!(
+        "forest.readers.v4:{}:{}:{}:{}:{}:{}:{}",
+        readers.pdf.is_some(), readers.dwg.is_some(), readers.rvt.is_some(),
+        readers.ifc.is_some(), readers.legacy_word.is_some(), readers.office.is_some(), has_ocr
+    );
 
     // Save Phase 1 to SQLite & VectorIndex
     let inserted_ids = {
         let mut conn = db_conn.lock().unwrap();
-        let result = db::replace_scan(&mut conn, &raw_files, &groves, &sem_groves);
+        if is_stale() { return; }
+        let result = db::replace_scan(&mut conn, &raw_files, &groves, &sem_groves, &recipe);
         match result {
             Ok(ids) => ids,
             Err(error) => {
@@ -489,14 +520,23 @@ pub fn run_full_index(
             }
         }
     };
+    let text_total = raw_files.iter().zip(&inserted_ids).filter(|(file, (_, reused))|
+        !reused && file.text_status == "pending").count();
+    let ocr_total = raw_files.iter().zip(&inserted_ids).filter(|(file, (_, reused))|
+        !reused && file.text_status == "ocr_pending").count();
 
     {
+        let conn = db_conn.lock().unwrap();
         let mut vidx = vectors.write().unwrap();
         vidx.clear();
-        for (i, &id) in inserted_ids.iter().enumerate() {
-            if i < initial_vecs.len() {
-                vidx.upsert(id, initial_vecs[i]);
-            }
+        for ((file, &(id, reused)), vector) in raw_files.iter().zip(&inserted_ids).zip(&initial_vecs) {
+            let vector = if reused {
+                let content = db::load_indexed_text(&conn, id).unwrap_or_default();
+                embed_document(&file.name, &file.rel_path, &file.grove, &file.species, &content)
+            } else {
+                *vector
+            };
+            vidx.upsert(id, vector);
         }
     }
 
@@ -549,11 +589,41 @@ pub fn run_full_index(
     let mut last_dwg_duplicate = None;
     let mut reused_dwg_copies = 0;
     let mut done = 0usize;
+    let publish = |results: &[(TextBatchItem, Option<[f32; VEC_DIM]>)]| {
+        if results.is_empty() { return true; }
+        let mut conn = db_conn.lock().unwrap();
+        if is_stale() { return false; }
+        if let Err(error) = db::update_text_batch(&mut conn, results.iter().map(|(item, _)| item)) {
+            eprintln!("Не удалось записать извлечённый текст: {error}");
+            progress.write().unwrap().phase = "error".into();
+            return false;
+        }
+        let mut vidx = vectors.write().unwrap();
+        for (item, vector) in results {
+            if let Some(vector) = vector { vidx.upsert(item.id, *vector); }
+        }
+        true
+    };
     for chunk in pending.chunks(32) {
         if is_stale() {
             return;
         }
-        let with_vector = |pf: &PendingFile, item: TextBatchItem| {
+        let with_vector = |pf: &PendingFile, mut item: TextBatchItem| {
+            if crate::api::source_stamp(Path::new(&pf.path)).ok() != Some(pf.stamp)
+            {
+                item = TextBatchItem {
+                    id: pf.id,
+                    status: "error",
+                    content: String::new(),
+                    preview: String::new(),
+                    pdf: None,
+                    archive: None,
+                    publication: None,
+                    engineering_coverage: None,
+                    engineering_excerpt: None,
+                    project_data: None,
+                };
+            }
             let vec = (!item.content.is_empty()).then(|| {
                 embed_document(&pf.name, &pf.rel_path, &pf.grove, &pf.species, &item.content)
             });
@@ -562,34 +632,28 @@ pub fn run_full_index(
         // The native format worker owns one session. Parallel submissions to it
         // spend their per-file timeout waiting behind unrelated drawings.
         let (serial, parallel): (Vec<_>, Vec<_>) = chunk.iter()
-            .partition(|file| readers.format_worker(&file.ext).is_some());
-        let mut results: Vec<_> = parallel.into_par_iter().map(|pf| {
+            .partition(|file| readers.format_worker(&file.ext).is_some()
+                || readers.office_reader(&file.ext).is_some()
+                || file.ext == "pdf" && readers.pdf.is_some()
+                || crate::archive::supports_path(Path::new(&file.path)));
+        let results: Vec<_> = parallel.into_par_iter().map(|pf| {
             with_vector(pf, extract_file_text(pf.id, Path::new(&pf.path), &pf.ext, readers))
         }).collect();
-        results.extend(serial.into_iter().take_while(|_| !is_stale()).map(|pf| {
-            let (item, reused) = extract_native_file(pf, readers, &mut last_dwg_duplicate);
+        if !publish(&results) { return; }
+        drop(results);
+        // Publish each native file as it completes. Holding a whole batch of
+        // decoded models would multiply the per-file search-text budget.
+        for pf in serial.into_iter().take_while(|_| !is_stale()) {
+            let (item, reused) = if crate::archive::supports_path(Path::new(&pf.path)) {
+                (extract_archive(pf.id, Path::new(&pf.path), readers, &archive_scratch, None), false)
+            } else {
+                extract_native_file(pf, readers, &mut last_dwg_duplicate)
+            };
             reused_dwg_copies += usize::from(reused);
-            with_vector(pf, item)
-        }));
+            if !publish(&[with_vector(pf, item)]) { return; }
+        }
         if is_stale() {
             return;
-        }
-
-        {
-            let mut conn = db_conn.lock().unwrap();
-            if let Err(error) = db::update_text_batch(&mut conn, results.iter().map(|(item, _)| item)) {
-                eprintln!("Не удалось записать извлечённый текст: {error}");
-                progress.write().unwrap().phase = "error".into();
-                return;
-            }
-        }
-        {
-            let mut vidx = vectors.write().unwrap();
-            for (it, vopt) in &results {
-                if let Some(v) = vopt {
-                    vidx.upsert(it.id, *v);
-                }
-            }
         }
 
         done += chunk.len();
@@ -863,7 +927,12 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 status: "empty",
                                 content: String::new(),
                                 preview: String::new(),
+                                pdf: None,
+                                archive: None,
+                                publication: None,
                                 engineering_coverage: None,
+                                project_data: None,
+                                engineering_excerpt: None,
                             },
                             None,
                         ));
@@ -877,7 +946,12 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                                 status: "ocr",
                                 content: capped,
                                 preview,
+                                pdf: None,
+                                archive: None,
+                                publication: None,
                                 engineering_coverage: None,
+                                project_data: None,
+                                engineering_excerpt: None,
                             },
                             Some(vec),
                         ));
@@ -897,7 +971,12 @@ fn run_ocr_worker(ocr_bin: &Path, files: &[PendingFile]) -> Vec<(TextBatchItem, 
                     status: "empty",
                     content: String::new(),
                     preview: String::new(),
+                    pdf: None,
+                    archive: None,
+                    publication: None,
                     engineering_coverage: None,
+                    project_data: None,
+                    engineering_excerpt: None,
                 },
                 None,
             ));
@@ -1253,6 +1332,22 @@ pub(crate) fn extract_original_text(
     extract_text(id, path, ext, readers, crate::FormatReadPurpose::Original(question))
 }
 
+pub(crate) fn extract_original_pdf_pages(
+    id: i64, path: &Path, readers: crate::DocumentReaders, pages: &[u32], source_sha256: &str,
+) -> TextBatchItem {
+    extract_text(id, path, "pdf", readers, crate::FormatReadPurpose::PdfPages { pages, source_sha256 })
+}
+
+pub(crate) fn extract_archive(
+    id: i64, path: &Path, readers: crate::DocumentReaders, scratch: &Path, selection: Option<(&[u32], &str)>,
+) -> TextBatchItem {
+    extract_text(id, path, "zip", readers, crate::FormatReadPurpose::Archive { scratch, selection })
+}
+
+pub(crate) fn extract_archive_member(path: &Path, ext: &str, readers: crate::DocumentReaders) -> TextBatchItem {
+    extract_text(0, path, ext, readers, crate::FormatReadPurpose::ArchiveMember)
+}
+
 fn extract_native_file(
     file: &PendingFile,
     readers: crate::DocumentReaders,
@@ -1283,8 +1378,29 @@ fn extract_text(
     purpose: crate::FormatReadPurpose<'_>,
 ) -> TextBatchItem {
     let extracted = std::panic::catch_unwind(|| {
+        if let crate::FormatReadPurpose::Archive { scratch, selection } = purpose {
+            return crate::archive::read(path, scratch, readers, selection).map_err(|_| ());
+        }
         if let Some(read) = readers.format_worker(ext) {
             return read(path, purpose);
+        }
+        if ext == "pdf" {
+            if let Some(read) = readers.pdf {
+                return read(path, purpose);
+            }
+        }
+        // A structured reader supplies both views on a normal index pass.
+        // Preserve the plain-text catalog for files outside its supported shape.
+        let decoded = crate::model::is_publication(ext) || ext == "eml";
+        if decoded || matches!(purpose, crate::FormatReadPurpose::Index | crate::FormatReadPurpose::ArchiveMember) {
+            if let Some(read) = readers.office_reader(ext) {
+                if decoded { return read(path, purpose); }
+                if let Ok(value) = read(path, purpose) {
+                    if !value.text.trim().is_empty() {
+                        return Ok(value);
+                    }
+                }
+            }
         }
         let text = match ext {
             "dwg" => engineering::extract_dwg(path),
@@ -1295,15 +1411,20 @@ fn extract_text(
             "doc" => Err(()),
             "pptx" => extract_pptx_text(path),
             "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => extract_excel_text(path, ext),
-            "pdf" => readers.pdf.unwrap_or(extract_pdf_text)(path),
+            "pdf" => extract_pdf_text(path),
             _ => extract_plain_text(path),
         }?;
-        Ok(crate::FormatText { text, engineering_coverage: None })
+        let project_data = if matches!(purpose, crate::FormatReadPurpose::Index) && matches!(ext, "txt" | "md") {
+            readers.text_project_data.and_then(|read| read(&text))
+        } else {
+            None
+        };
+        Ok(crate::FormatText { text, ocr: false, pdf: None, archive: None, publication: None, engineering_coverage: None, engineering_excerpt: None, project_data })
     })
     .unwrap_or(Err(()));
 
     match extracted {
-        Ok(crate::FormatText { text, engineering_coverage }) => {
+        Ok(crate::FormatText { text, ocr, pdf, archive, publication, engineering_coverage, engineering_excerpt, project_data }) => {
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 TextBatchItem {
@@ -1311,10 +1432,17 @@ fn extract_text(
                     status: "empty",
                     content: String::new(),
                     preview: String::new(),
+                    pdf,
+                    archive,
+                    publication,
                     engineering_coverage,
+                    project_data,
+                    engineering_excerpt,
                 }
             } else {
-                let capped = if ext == "pdf" && readers.pdf.is_some()
+                let capped = if pdf.is_some() || archive.is_some() || publication.is_some() {
+                    text
+                } else if ext == "pdf" && readers.pdf.is_some()
                     || readers.engineering(ext).is_some()
                 {
                     // The native worker already bounds the UTF-8 projection.
@@ -1323,12 +1451,24 @@ fn extract_text(
                     truncate_chars(trimmed, 80_000)
                 };
                 let preview = build_smart_summary(ext, &capped);
+                let status = if archive.as_ref().is_some_and(|read| read.indexed_texts == 0) {
+                    "archive_names"
+                } else if ocr {
+                    "ocr"
+                } else {
+                    "indexed"
+                };
                 TextBatchItem {
                     id,
-                    status: "indexed",
+                    status,
                     content: capped,
                     preview,
+                    pdf,
+                    archive,
+                    publication,
                     engineering_coverage,
+                    project_data,
+                    engineering_excerpt,
                 }
             }
         }
@@ -1337,7 +1477,12 @@ fn extract_text(
             status: "error",
             content: String::new(),
             preview: String::new(),
+            pdf: None,
+            archive: None,
+            publication: None,
             engineering_coverage: None,
+            project_data: None,
+            engineering_excerpt: None,
         },
     }
 }
@@ -1542,7 +1687,7 @@ mod tests {
         fn saved_text(path: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             READS.fetch_add(1, Ordering::SeqCst);
             let text = std::fs::read_to_string(path).map_err(|_| ())?;
-            Ok(crate::FormatText { text, engineering_coverage: None })
+            Ok(crate::FormatText { text, ocr: false, pdf: None, archive: None, publication: None, engineering_coverage: None, engineering_excerpt: None, project_data: None })
         }
 
         let directory = std::env::temp_dir().join(format!("les-duplicate-dwg-{}", std::process::id()));
@@ -1583,11 +1728,17 @@ mod tests {
     fn engineering_readers_index_and_find_text_beyond_the_old_limit() {
         fn saved_text(_: &Path, _: crate::FormatReadPurpose<'_>) -> Result<crate::FormatText, ()> {
             Ok(crate::FormatText {
+                pdf: None,
+                archive: None,
+                publication: None,
                 text: format!("{}\nСохранённый тип элемента", "ж".repeat(100_000)),
+                ocr: false,
+                engineering_excerpt: None,
                 engineering_coverage: Some(crate::EngineeringCoverage {
                     records_read: 10, records_indexed: 8, records_omitted: Some(5),
                     reader_reported_gaps: false, reader_stop: None, text_truncated: true,
                 }),
+                project_data: None,
             })
         }
 

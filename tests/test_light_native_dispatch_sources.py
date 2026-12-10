@@ -10,6 +10,27 @@ from backend import native_core
 from tests.test_light_native_format_dispatch import dispatch
 
 
+def test_xlsx_index_distinguishes_uncached_formula_from_empty_cell(tmp_path):
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(['Позиция', 'Количество', 'Единица'])
+    sheet.append(['Первый прибор', '=1+1', 'шт.'])
+    sheet.append(['Второй прибор', None, 'шт.'])
+    sheet.append(['Третий прибор', 0, 'шт.'])
+    path = tmp_path / 'fixture.xlsx'
+    workbook.save(path)
+    original = path.read_bytes()
+
+    nodes = dispatch(path, tmp_path / 'data')['nodes']
+    first, second, third = (next(node for node in nodes if name in node['text'])
+                            for name in ('Первый прибор', 'Второй прибор', 'Третий прибор'))
+    assert 'Количество: Формула без сохранённого значения' in first['text']
+    assert 'Количество:' not in second['text']
+    assert 'Количество: 0.0 шт.' in third['text']
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize('suffix,encoding',[('.txt','utf-8'),('.md','utf-16'),('.txt','utf-32')])
 def test_unicode_dispatch_preserves_source_and_text(tmp_path,suffix,encoding):
     path=tmp_path/('Раздел Ω'+suffix);body='# Заголовок\n\nСодержание документа 東京. '*35

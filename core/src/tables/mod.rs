@@ -70,6 +70,17 @@ fn sum_rows(request: &Value) -> Result<Value> {
     )
 }
 
+pub(crate) const FORMULA_CACHE_MISSING: &str = "Формула без сохранённого значения";
+
+pub(super) fn formula_cache_missing(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.len() == 1
+            && fields
+                .get("formula_cache")
+                .is_some_and(|state| state == "missing")
+    })
+}
+
 pub(super) fn present(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -84,6 +95,7 @@ pub(super) fn string(value: &Value) -> String {
         Value::String(v) => v.clone(),
         Value::Null => "None".into(),
         Value::Bool(v) => if *v { "True" } else { "False" }.into(),
+        value if formula_cache_missing(value) => FORMULA_CACHE_MISSING.into(),
         _ => value.to_string(),
     }
 }

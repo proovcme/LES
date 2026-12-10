@@ -42,6 +42,8 @@ pub fn list() -> Value {
         json!({"type":"string","description":"ID пользовательского набора из list_datasets"});
     let project = json!({"type":"integer","minimum":1,"description":"ID проекта Леса"});
     let folder = json!({"type":"string","description":"Абсолютный путь в пределах папок, разрешённых в Лесе"});
+    let folder_ids = json!({"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,
+        "items":{"type":"string","pattern":"^[a-f0-9]{64}$"},"description":"ID подключённых папок из list_forest_folders"});
     let area = json!({"type":"string","enum":["files","user","memory"]});
     let scope = json!({"type":"integer","minimum":0,"default":0});
     let path = json!({"type":"string","maxLength":240,"description":"Относительный путь файла в рабочем каталоге Леса"});
@@ -53,6 +55,13 @@ pub fn list() -> Value {
         tool("list_documents","Показать файлы набора, статусы обработки, размеры и ссылки на оригиналы.",true,false,&["dataset_id"],
             json!({"dataset_id":dataset,"q":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}})),
         source_tool("search_sources","Найти источники: hybrid-поиск с точными ссылками и редакцией индекса. view=context — автоматическое дочитывание и отбор контекста, как в чате, без модели ответов; view=overview при недоступном обзоре возвращает подборку context со статусом context_fallback; view=documents — только каталог. В обычном поиске продолжай через next_offset с прежним index_revision и параметрами."),
+        tool("search_workspace","Поиск по папкам и наборам Леса. При folder_ids поиск идёт только по выбранным папкам, без dataset_id. Папки доступны при административном доступе. Возвращает совпадения, проверенные выдержки из оригиналов и охват чтения.",true,false,&["q"],
+            json!({"q":{"type":"string","minLength":1,"maxLength":500},"limit":{"type":"integer","minimum":1,"maximum":12},"dataset_id":dataset,"folder_ids":folder_ids})),
+        tool("list_forest_folders","Показать подключённые в Форесте папки и их ID. Требуется административный доступ.",true,false,&[],json!({})),
+        tool("read_forest_registry","Выгрузить сохранённый реестр подключённых папок со всеми извлечёнными полями и строками, статусами охвата и ссылками на источники. Без folder_ids выгружает все подключённые папки. Передавай next_cursor как cursor с теми же folder_ids до next_cursor=null. Требуется административный доступ.",true,false,&[],
+            json!({"folder_ids":folder_ids,"cursor":{"type":"string","minLength":1,"maxLength":128},"limit":{"type":"integer","minimum":1,"maximum":12,"description":"Максимум файлов на странице"}})),
+        tool("read_forest_file_metadata","Получить сохранённое саммари, ручные темы и автоматически предложенную тему файла Фореста. Передавай doc_id и index_revision из поиска или реестра. Требуется административный доступ.",true,false,&["doc_id","index_revision"],
+            json!({"folder_ids":folder_ids,"doc_id":{"type":"string","pattern":"^folder:[1-9][0-9]{0,18}$"},"index_revision":{"type":"string","pattern":"^[0-9]{1,20}$"}})),
         source_tool("read_source","Дочитать найденный doc_id: Word из проверенного оригинала целыми абзацами и строками таблиц, остальные форматы — индексированными разделами. Передавай source_sha256. Продолжение Word закрепляется view_sha256, индексированных разделов — index_revision. coverage=bounded не означает весь документ; view=parts/part — вложенные объекты Word."),
         source_tool("read_pdf_source","Читать настоящую физическую страницу PDF, включая настроенный OCR скана, по doc_id и page. Передавай source_sha256; длинную страницу дочитывай с next_offset и view_sha256 до null. OCR не подтверждает точность чисел; ошибка чтения не подтверждает отсутствие информации."),
         source_tool("read_excel_source","Читать проверенные индексированные разделы книги, с листами и адресами ячеек. Это не вычисление формул и не полная выгрузка всех ячеек. Для последовательного чтения используй read_source."),
@@ -274,7 +283,17 @@ pub fn call(name: &str, args: &Value) -> Result<Value> {
             }
             api.source_call(name, Value::Object(input))
         }
-        "read_source" | "read_pdf_source" | "read_excel_source" | "dataset_map"
+        "list_forest_folders" | "read_forest_registry" if args.is_null() => {
+            api.source_call(name, json!({}))
+        }
+        "search_workspace"
+        | "list_forest_folders"
+        | "read_forest_registry"
+        | "read_forest_file_metadata"
+        | "read_source"
+        | "read_pdf_source"
+        | "read_excel_source"
+        | "dataset_map"
         | "model_inventory" => api.source_call(name, args.clone()),
         "read_clause" => api.read_clause(
             required(args, "dataset_id")?,

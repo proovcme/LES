@@ -21,26 +21,20 @@ pub async fn run(
     journal: &mut Journal,
     sink: &Sink,
     caller: Option<String>,
+    folder_access: bool,
 ) -> Result<Value> {
     let started = Instant::now();
     let deadline = started + Duration::from_secs(600);
     sink.progress("prepare", "Подготавливаю запрос").await?;
-    let command = les_core::chat_commands::handle(
-        request["question"].as_str().ok_or("CHAT_REQUEST_INVALID")?,
-    );
-    if let Some(rewrite) = command["rewrite"].as_str() {
-        request["question"] = json!(rewrite);
-    } else if command["answer"].is_string() {
-        return Ok(
-            json!({"answer":command["answer"],"response":command["answer"],"command":command["command"],"crag_status":"DETERMINISTIC","success":true,
-            "sources":[],"source_map":[],"citation_map":[],"source_scope":{"resolved":[],"used":[]},"history_id":journal.history,"latency_sec":started.elapsed().as_secs_f64(),"tokens":0,
-            "query_route":{"channel":"command","operation":command["command"]["action"]},"retrieval_trace":{"engine":"rust.chat-commands"},
-            "artifact":{"completion_status":"completed","validation":"not_performed","tool_results":[]},"validation":{"enabled":false,"reason":"deterministic_command"}}),
-        );
-    }
+    let has_folders = folder_access
+        && (context.folder_workspace.get().is_some()
+            || context
+                .state_root
+                .join("storage/folder-workspace/index.sqlite")
+                .is_file());
     let mut turn = super::budget::until(
         deadline,
-        prepare::prepare(context.clone(), request.clone(), caller),
+        prepare::prepare(context.clone(), request.clone(), caller, has_folders),
     )
     .await?;
     let retrieval_mode = if turn.scope["document_grounding_enabled"] == true {
@@ -49,6 +43,38 @@ pub async fn run(
         "none"
     }
     .to_owned();
+    let question = turn.request["question"].as_str().unwrap_or("");
+    let local_search = turn.connection.endpoint.locality == "loopback"
+        && turn.profile["mode"] == "search"
+        && turn.request["selected_sources_only"] != true
+        && turn.request["scope"]["selected_sources_only"] != true
+        && turn.request["scope"]["document_ids"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        && tools::sources::selected_files(&turn).is_empty()
+        && turn.attachment.is_null();
+    let scope_kind = turn.request["scope"]["scope_type"].as_str();
+    let folder_packet = if local_search
+        && has_folders
+        && matches!(scope_kind, Some("all" | "folders"))
+        && !question.is_empty()
+        && question.chars().count() <= 500
+    {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            crate::folder_workspace::source_evidence(
+                context.clone(),
+                question,
+                crate::folder_workspace::MAX_EVIDENCE_FILES,
+                (scope_kind == Some("folders")).then_some(&turn.request["scope"]["folder_roots"]),
+            ),
+        )
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+    } else {
+        None
+    };
     request["attachment_context"] = turn.request["attachment_context"].clone();
     if !turn.attachment.is_null() {
         journal
@@ -69,21 +95,57 @@ pub async fn run(
     .await
     .map_err(|_| "MODEL_QUEUE_TIMEOUT")?
     .map_err(|_| "MODEL_QUEUE_TIMEOUT")?;
-    let indexed = retrieval_mode == "indexed";
+    if folder_packet.is_some()
+        && turn.scope["resolved_dataset_ids"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    {
+        return indexed::answer(
+            context,
+            &turn,
+            journal,
+            sink,
+            started,
+            deadline,
+            folder_packet.as_ref(),
+        )
+        .await;
+    }
+    let indexed =
+        retrieval_mode == "indexed" || retrieval_mode == "none" && folder_packet.is_some();
     let native = turn.connection.require(&["tools".into()]).is_ok();
     if indexed
         && (!native
             || !turn.attachment.is_null()
             || !turn.request["attachment_context"].is_null()
+            || retrieval_mode == "none"
             || !turn.profile["tools"]
                 .as_array()
                 .is_some_and(|v| v.iter().any(|name| name == "model_inventory")))
     {
-        return indexed::answer(context, &turn, journal, sink, started, deadline).await;
+        return indexed::answer(
+            context,
+            &turn,
+            journal,
+            sink,
+            started,
+            deadline,
+            folder_packet.as_ref(),
+        )
+        .await;
     }
     let mut tools = tools::Tools::new(&context, &turn, native).await?;
     if indexed && !tools.restrict_indexed() {
-        return indexed::answer(context, &turn, journal, sink, started, deadline).await;
+        return indexed::answer(
+            context,
+            &turn,
+            journal,
+            sink,
+            started,
+            deadline,
+            folder_packet.as_ref(),
+        )
+        .await;
     }
     if !indexed && turn.egress_tag.is_none() {
         tools.bind_table(super::table_document::TableTool::bind(&context, &turn).await?);
@@ -117,6 +179,9 @@ pub async fn run(
     let reading_required = context.index_store.is_some()
         && (selected_evidence || (retrieval_mode == "pull" && turn.profile["mode"] == "search"));
     let mut evidence = Evidence::new(reading_required);
+    if let Some(packet) = &folder_packet {
+        evidence.add(packet);
+    }
     let mut prefetch = Value::Null;
     let mut candidate_documents = Value::Null;
     let mut named_documents = std::collections::BTreeSet::new();

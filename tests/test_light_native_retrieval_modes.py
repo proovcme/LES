@@ -29,6 +29,38 @@ def source_excerpt_reply(body):
         address = 'S'+header[1]
     return {'text':json.dumps({'answerable':True,'rows':[address],'sums':[]})}
 
+@pytest.mark.parametrize('native_turn', ['rag-small'], indirect=True)
+def test_project_table_labels_and_cells_reach_chat_from_index(native_turn, tmp_path):
+    from openpyxl import Workbook
+
+    turn = native_turn
+    root = tmp_path / 'project table'
+    root.mkdir()
+    book = Workbook()
+    sheet = book.active
+    sheet.title = 'Ведомость АР'
+    sheet.append(['№ помещения', 'Наименование помещения', 'Площадь, м²'])
+    sheet.append([101, 'Контрольный тамбур', 12.75])
+    book.save(root / 'rooms.xlsx')
+    client = turn.client
+    dataset = client.post('/api/rag/datasets',json={'name':'Контроль проектной таблицы'}).raise_for_status().json()['id']
+    job = client.post('/api/rag/index-external',json={
+        'path':str(root), 'dataset_id':dataset, 'background':True,
+    }).raise_for_status().json()['intake_job_id']
+    wait_for(lambda: client.get('/api/light/intake',params={'id':job}).raise_for_status().json().get('status') == 'completed', timeout=50)
+    query = 'Экспликация помещений: контрольный тамбур'
+    result = client.post('/api/rag/sources/call',json={'tool':'search_sources','args':{
+        'q':query, 'dataset_ids':[dataset], 'view':'passages',
+    }}).raise_for_status().json()
+    rows = result['result']['passages']
+    assert any('12.75' in row['text'] and row['source']['project_data']['table_types'] == ['room_schedule']
+               and row['source']['row'] == 2 for row in rows)
+    turn.scripts.append({'text':'Ответ контролируемого провайдера.'})
+    client.post('/api/chat',json={'question':query,'mode':'search','retrieval_mode':'indexed',
+        'scope':{'scope_type':'datasets','dataset_ids':[dataset]}}).raise_for_status()
+    wire = json.dumps(turn.seen[-1]['messages'], ensure_ascii=False)
+    assert 'Экспликация помещений' in wire and 'Контрольный тамбур' in wire and '12.75' in wire
+
 
 def test_source_api_distinguishes_unready_index_from_empty_evidence_without_calling_chat(native_turn):
     t=native_turn

@@ -21,29 +21,36 @@ installer is unsigned. [Current release and checksums](https://github.com/proovc
 
 Installers are published separately from the source code. [All releases](https://github.com/proovcme/LES/releases) · [Source build number](config/version.json)
 
-## Knowledge Forest in source build 971
+## Knowledge Forest
 
-| Task | Where to go |
+Connect one or more local folders. LES keeps the catalog and extracted text in local SQLite. The search box shows matches from folders and connected datasets. Folder search works without Qdrant. An assigned local model can refine weak matches by meaning.
+
+| Task | How it works |
 | --- | --- |
-| Find a file in a local folder | Open **Лес знаний → Папка на диске** and choose a folder. LES stores the catalog and extracted text in local SQLite. Folder search works without Qdrant. |
-| Search across indexed documents | Select **Наборы ЛЕС**. Content search uses the existing Qdrant index. Open the source or carry the selected document into chat. |
-| Organize duplicates | Choose **Дубликаты** to see identical files or **Скрыть копии** to group them in the results. **Порядок** lets you preview, apply and undo a filing plan. |
+| Find a file or archive member | Search covers names and content, including Office documents, EPUB and FB2 books, presentations, EML messages, and files inside ZIP and other archives. An archive’s file card shows how much was read. |
+| Browse the file register | Open the register above the file list. It previews summaries and topics, including those for files with no extracted table rows. |
+| Build a consolidated register | After indexing, LES shows extracted rows, source locations, and file summaries. Download the register as CSV. |
+| Group documents by topic | LES suggests topics based on content. Add your own topics, browse related documents, and rename a topic across the group. |
+| Ask about part of an archive | Select the connected folders in chat. LES includes relevant register rows and excerpts, with links to the originals. Answers require an assigned model. |
+| Organize duplicates | Use **Дубликаты** and **Скрыть копии** to find or hide identical copies. **Порядок** lets you preview, apply, and undo a filing plan. |
 
-In a local file card, **Найти цитату** reads the original again. **В чат ЛЕС** attaches the file to a chat draft. Generating an answer requires an assigned model. [Knowledge Forest guide in Russian](docs/UNIFIED_FOREST.md) · [Build 971 verification in Russian](docs/acceptance/unified-forest-971.md)
+**Consolidated register and file topics.** Open a source from its register row or browse a group of documents by topic.
 
-## What is blocking the handover
+![Consolidated register from two folders, file summaries, and an editable topic](assets/screenshots/forest-registry-1001.png)
 
-> Is the construction document package ready to hand over to the client on December 4? What is blocking it, who is responsible, and when do they need to close each issue?
+**Question about a selected folder.** The demonstration finds sheet МК-117 and links to the row in the Excel workbook.
 
-The demo folder contains a handover schedule, an issue tracker, and coordination
-minutes. LES checks the handover condition against the tracker and lists the two
-blocking issues, their owners, and their deadlines.
+![Answer from one selected folder with a link to a register row](assets/screenshots/forest-chat-1001.png)
 
-![Answer from the project folder with two blocking issues, deadlines, and citations](assets/screenshots/project-release-chat.png)
+[File register](assets/screenshots/forest-files-1001.png) · [Excel row citation](assets/screenshots/forest-citation-1001.png) · [Search inside a ZIP archive](assets/screenshots/forest-archive-1001.png) · [Knowledge Forest guide and format limits in Russian](docs/UNIFIED_FOREST.md)
 
-Open the schedule from the answer to verify the handover condition in the source document.
+## Forest through MCP
 
-![Word schedule source view opened from the answer, showing the handover condition](assets/screenshots/project-release-source.png)
+- `list_forest_folders` lists connected folder IDs. Pass them to `search_workspace` to limit search to those folders.
+- `read_forest_registry` lists every file in the selected folders and exports saved register rows with source locations and links. Keep following `next_cursor` until the export is complete.
+- `read_forest_file_metadata` returns the saved file summary and both suggested and manually assigned topics.
+
+These Forest tools are read-only and available to the instance administrator. [Tool contract in Russian](docs/modules/native-source-mcp.md#подключённые-папки-фореста) · [Build 1001 verification in Russian](docs/acceptance/forest-mcp-1001.md)
 
 ## How indexed dataset search works
 

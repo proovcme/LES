@@ -358,11 +358,86 @@ fn rvt_details(
     }
 }
 
+struct RvtPage {
+    objects: Vec<Value>,
+    omitted: u64,
+    next: Option<u64>,
+    incomplete: bool,
+    failed: bool,
+}
+
+fn rvt_page(
+    output: &Path,
+    schema_hash: &Value,
+    classes: &BTreeMap<String, &'static str>,
+    offset: u64,
+    page_size: u64,
+    folder_index: bool,
+) -> Result<RvtPage> {
+    let summary = read_json(&output.with_extension("summary.json"))?;
+    let size = fs::metadata(output).map_err(|_| FAILED)?.len();
+    if size > MAX_OUTPUT {
+        return Err(LIMIT);
+    }
+    if summary["schema_version"] != 2
+        || &summary["schema_sha256"] != schema_hash
+        || summary["pagination"]["offset"] != offset
+        || summary["output_bytes"] != size
+    {
+        return Err(FAILED);
+    }
+    let mut objects = Vec::new();
+    let mut returned = 0;
+    let mut omitted = 0;
+    for line in BufReader::new(File::open(output).map_err(|_| FAILED)?).lines() {
+        let row: Value = serde_json::from_str(&line.map_err(|_| FAILED)?).map_err(|_| FAILED)?;
+        returned += 1;
+        if let Some(object) =
+            rvt_object(&row, classes, &summary["summary"]["parameter_definitions"])?
+        {
+            if folder_index
+                && serde_json::to_vec(&object).map_err(|_| FAILED)?.len()
+                    > les_core::engineering::MAX_OBJECT_BYTES
+            {
+                omitted += 1;
+            } else {
+                objects.push(object);
+            }
+        } else {
+            omitted += 1;
+        }
+    }
+    if summary["record_count"] != returned
+        || summary["pagination"]["returned"] != returned
+        || returned > page_size
+    {
+        return Err(FAILED);
+    }
+    let failed = !summary["error"].is_null();
+    let next = if failed || summary["pagination"]["next_offset"].is_null() {
+        None
+    } else {
+        let next = offset + returned;
+        if returned == 0 || summary["pagination"]["next_offset"] != next {
+            return Err(FAILED);
+        }
+        Some(next)
+    };
+    Ok(RvtPage {
+        objects,
+        omitted,
+        next,
+        failed,
+        incomplete: summary["status"] != "extracted_requires_review",
+    })
+}
+
 fn rvt(
     readers: &Readers,
     original: &Path,
     scratch: &Path,
     deadline: Instant,
+    folder_index: bool,
 ) -> Result<(Vec<Value>, Value)> {
     let request = scratch.join("request.json");
     let inventory = scratch.join("inventory.json");
@@ -382,59 +457,44 @@ fn rvt(
         let page = json!({"mode":"records","projection":"compact","classes":classes.keys().collect::<Vec<_>>(),
             "offset":offset,"max_records":page_size,"page_bytes":16*1024*1024});
         fs::write(&request, page.to_string()).map_err(|_| FAILED)?;
-        if let Err(code) = rvt_command(readers, original, &request, &output, page_deadline) {
-            reader_stop = match code {
-                "WORKER_TIMEOUT" => Some("time_limit"),
-                LIMIT => Some("reader_limit"),
-                _ => None,
-            };
-            if objects.is_empty() || reader_stop.is_none() {
-                return Err(code);
+        let page =
+            rvt_command(readers, original, &request, &output, page_deadline).and_then(|_| {
+                rvt_page(
+                    &output,
+                    &inventory["schema_sha256"],
+                    &classes,
+                    offset,
+                    page_size,
+                    folder_index,
+                )
+            });
+        let page = match page {
+            Ok(page) => page,
+            Err(code) => {
+                reader_stop = match code {
+                    "WORKER_TIMEOUT" => Some("time_limit"),
+                    LIMIT => Some("reader_limit"),
+                    _ if folder_index => Some("reader_error"),
+                    _ => None,
+                };
+                if objects.is_empty() || reader_stop.is_none() {
+                    return Err(code);
+                }
+                break;
             }
-            break;
-        }
-        let summary = read_json(&output.with_extension("summary.json"))?;
-        let size = fs::metadata(&output).map_err(|_| FAILED)?.len();
-        if size > MAX_OUTPUT {
+        };
+        // Publish only a complete validated frame. A later bad frame cannot
+        // discard earlier frames or leak a fragment from a failed read.
+        objects.extend(page.objects);
+        if objects.len() > MAX_OBJECTS {
             return Err(LIMIT);
         }
-        if summary["schema_version"] != 2
-            || summary["schema_sha256"] != inventory["schema_sha256"]
-            || summary["pagination"]["offset"] != offset
-            || summary["output_bytes"] != size
-        {
-            return Err(FAILED);
+        omissions += page.omitted;
+        incomplete |= page.incomplete;
+        if page.failed && folder_index && !objects.is_empty() {
+            reader_stop = Some("reader_error");
         }
-        let mut returned = 0;
-        for line in BufReader::new(File::open(&output).map_err(|_| FAILED)?).lines() {
-            let row: Value =
-                serde_json::from_str(&line.map_err(|_| FAILED)?).map_err(|_| FAILED)?;
-            returned += 1;
-            if let Some(object) =
-                rvt_object(&row, &classes, &summary["summary"]["parameter_definitions"])?
-            {
-                objects.push(object);
-                if objects.len() > MAX_OBJECTS {
-                    return Err(LIMIT);
-                }
-            } else {
-                omissions += 1;
-            }
-        }
-        if summary["record_count"] != returned
-            || summary["pagination"]["returned"] != returned
-            || returned > page_size
-        {
-            return Err(FAILED);
-        }
-        incomplete |= summary["status"] != "extracted_requires_review";
-        if !summary["error"].is_null() || summary["pagination"]["next_offset"].is_null() {
-            break;
-        }
-        let next = offset + returned;
-        if returned == 0 || summary["pagination"]["next_offset"] != next {
-            return Err(FAILED);
-        }
+        let Some(next) = page.next else { break };
         if next == MAX_OBJECTS as u64 {
             reader_stop = Some("record_limit");
             break;
@@ -574,7 +634,9 @@ pub(crate) fn read(input: &Value, original: &Path, format: &str) -> Result<Value
             "Прочитаны сохранённые свойства и связи IFC. Геометрия и расчётные величины не вычислялись.",
         )
     } else {
-        let (objects, information) = rvt(readers, original, &scratch.0, deadline)?;
+        let folder_read =
+            input["folder_rvt_search"] == true || input["folder_question"].is_string();
+        let (objects, information) = rvt(readers, original, &scratch.0, deadline, folder_read)?;
         ("rvt-rs/native", objects, information,
             "Прочитаны сохранённые данные выбранных классов. Виды и спецификации Revit не пересчитывались.")
     };

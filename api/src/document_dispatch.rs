@@ -141,8 +141,8 @@ pub fn serve() -> Result<(), &'static str> {
         if docling {
             input["word_parser"] = json!("docling");
         }
-        input["conversion_cache"] = json!(true);
-        let value = les_core::convert_document_with_parts(&input, &|input, part| match part {
+        input["conversion_cache"] = json!(input["folder_text_only"] != true);
+        let mut value = les_core::convert_document_with_parts(&input, &|input, part| match part {
             _ if input["part_kind"] == "word_conversion_cache" => {
                 if let Some(bytes) = part {
                     let value: Value =
@@ -160,11 +160,36 @@ pub fn serve() -> Result<(), &'static str> {
             Some(bytes) => crate::document_media::read(input, bytes),
             None => external(input),
         })?;
-        if input["folder_dwg_search"] == true && value["engineering_coverage"].is_object() {
-            return Ok(value);
-        }
         if input["folder_text_only"] == true {
-            folder_text(value, input["folder_question"].as_str())
+            let project_data = if input["folder_project_data"] == true {
+                let mut data = value
+                    .get_mut("project_data")
+                    .map(Value::take)
+                    .unwrap_or_else(|| les_core::project_data::extract(&value));
+                if !les_core::project_data::is_empty(&data) {
+                    data["source_sha256"] = value["source_sha256"].clone();
+                    data["reader_coverage"] = value["metadata"]["engineering_origin"]["coverage"]
+                        .as_object()
+                        .map_or_else(
+                            || value["engineering_coverage"].clone(),
+                            |coverage| json!(coverage),
+                        );
+                    Some(data)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut projected = if value["engineering_coverage"].is_object() {
+                value
+            } else {
+                folder_text(value, input["folder_question"].as_str())?
+            };
+            if let Some(data) = project_data {
+                projected["project_data"] = data;
+            }
+            Ok(projected)
         } else {
             Ok(value)
         }
@@ -188,6 +213,17 @@ fn folder_text(value: Value, question: Option<&str>) -> Result<Value, &'static s
     // The local catalog needs a bounded text projection. Engineering cards
     // can exceed the worker frame even when the file itself is small.
     let mut projected = json!({"text": &text[..end]});
+    if let Some(sections) = value["sections"].as_array() {
+        projected["publication"] = json!({
+            "source_sha256":value["source_sha256"],
+            "sections":sections.iter().filter(|section| section["start"].as_u64().is_some_and(|start| start < end as u64)).collect::<Vec<_>>(),
+            "skipped":value["sections_skipped"].as_u64().unwrap_or(0),
+            "text_truncated":end < text.len(),
+        });
+    }
+    if let Some(excerpt) = value.get("engineering_excerpt") {
+        projected["engineering_excerpt"] = excerpt.clone();
+    }
     if let Some(cards) = value["engineering_cards"]
         .as_array()
         .filter(|_| origin.is_object())

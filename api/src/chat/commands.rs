@@ -8,11 +8,7 @@ pub async fn handle(context: Arc<Context>, request: Request) -> Response {
         Err(e) => return e,
     };
     let mut response = if request.method() == "GET" {
-        crate::json_response(
-            StatusCode::OK,
-            json!({"commands":les_core::chat_commands::list()}),
-            "rust.chat-commands",
-        )
+        crate::json_response(StatusCode::OK, json!({"commands":[]}), "rust.chat-commands")
     } else {
         crate::error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
     };

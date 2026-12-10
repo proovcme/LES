@@ -35,7 +35,7 @@ pub(super) fn resolve(request: &Value, datasets: &[Value], links: &[Value]) -> R
     let (kind, project_ids, mut selected, source) = if let Some(kind) = explicit {
         let kind = kind.trim().to_ascii_lowercase();
         let kind = if [
-            "none", "all", "project", "projects", "dataset", "datasets", "mixed",
+            "none", "all", "project", "projects", "dataset", "datasets", "mixed", "folders",
         ]
         .contains(&kind.as_str())
         {
@@ -115,7 +115,7 @@ pub(super) fn resolve(request: &Value, datasets: &[Value], links: &[Value]) -> R
             warnings.push(json!("dataset_not_found"));
         }
     }
-    if grounded && resolved.is_empty() {
+    if grounded && resolved.is_empty() && kind != "folders" {
         warnings.push(json!("empty_scope"));
     }
     Ok(

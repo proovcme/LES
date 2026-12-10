@@ -1,4 +1,5 @@
 //! Search projections of immutable companion snapshots. No CAD decoder or viewer state.
+mod folder_evidence;
 pub mod rvt_inventory;
 
 use serde_json::{json, Value};
@@ -234,77 +235,136 @@ pub fn cards(snapshot: &Value) -> Result<Vec<Value>> {
 }
 
 fn project_cards(snapshot: &Value) -> Result<Vec<Value>> {
-    snapshot["objects"].as_array().unwrap().iter().map(|object| {
-        let origin = &snapshot["origin"];
-        let mut lines = vec![format!("# {} — {}", origin["source"]["filename"].as_str().unwrap(), object["name"].as_str().unwrap_or("Объект")),
-            format!("ID: {}; раздел: {}; категория: {}", object["native_id"].as_str().unwrap(), object["section"].as_str().unwrap(), object["category"].as_str().unwrap_or("не указана")),
-            if origin["provider"] == "les" {
-                "Сохранённые свойства объекта; прочитана часть файла.".into()
-            } else {
-                "Сохранённые данные Увязки; инженерное решение не утверждено. Непрочитанное не означает отсутствие в оригинале.".into()
-            }];
-        let sheet = &object["drawing_sheet"];
-        if let Some(name) = sheet["name"].as_str() {
-            let mut scope = format!("Лист DWG: {name}");
-            let caption = &sheet["prominent_text"];
-            if caption["handle"] != object["native_id"] {
-                if let Some(label) = caption["text"].as_str() {
-                    scope.push_str(&format!(". Крупная надпись на листе: {label}"));
-                }
-            }
-            lines.insert(1, scope);
-        }
-        let mut context_lines = Vec::new();
-        for (kind, label) in [("levels", "Уровень"), ("spaces", "Помещение"), ("systems", "Система"), ("types", "Тип"), ("families", "Семейство")] {
-            if let Some(items) = object["model_context"][kind].as_array() {
-                for item in items {
-                    if let (Some(name), Some(id)) = (item["name"].as_str(), item["native_id"].as_str()) {
-                        context_lines.push(format!("{label}: {name} (ID {id})"));
-                    }
-                }
-            }
-        }
-        let summary = if origin["provider"] == "les" && origin["reader"]["format"] == "rvt"
-            && object["section"] == "elements" && !context_lines.is_empty() {
-            let label = object["name"].as_str().or_else(|| object["model_context"]["types"][0]["name"].as_str());
-            label.map(|label| format!("Объект Revit: {label}\n{}\nElementId: {}",
-                context_lines.join("\n"), object["native_id"].as_str().unwrap()))
-                .filter(|summary| summary.chars().count() <= 480)
+    snapshot["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|object| project_card(snapshot, object))
+        .collect()
+}
+
+fn project_card(snapshot: &Value, object: &Value) -> Result<Value> {
+    let origin = &snapshot["origin"];
+    let mut lines = vec![
+        format!(
+            "# {} — {}",
+            origin["source"]["filename"].as_str().unwrap(),
+            object["name"].as_str().unwrap_or("Объект")
+        ),
+        format!(
+            "ID: {}; раздел: {}; категория: {}",
+            object["native_id"].as_str().unwrap(),
+            object["section"].as_str().unwrap(),
+            object["category"].as_str().unwrap_or("не указана")
+        ),
+        if origin["provider"] == "les" {
+            "Сохранённые свойства объекта; прочитана часть файла.".into()
         } else {
-            None
-        };
-        lines.extend(context_lines);
-        if origin["provider"] != "les" {
-            fields(&origin["coverage"], "Покрытие чтения", &mut lines, 0)?;
-        }
-        for key in ["identifiers", "properties", "units", "evidence", "value_semantics", "quantity_eligible"] {
-            if let Some(value) = object.get(key) { fields(value, key, &mut lines, 0)?; }
-        }
-        let mut card = json!({"model_locator":locator(snapshot,object),"relations_text":summary});
-        if origin["provider"] == "les" && origin["reader"]["format"] == "rvt" {
-            if let Some(parameters) = object["saved_parameters"].as_array() {
-                for (i, line) in parameters.iter().filter_map(rvt_parameter_line).enumerate() {
-                    lines.push(format!("properties / parameters [{}]: {line}", i + 1));
-                }
-                card["indexed_engineering_record"] = json!({
-                    "schema": RECORD_SCHEMA, "name": object["name"],
-                    "properties": object["properties"], "parameters": parameters
-                });
+            "Сохранённые данные Увязки; инженерное решение не утверждено. Непрочитанное не означает отсутствие в оригинале.".into()
+        },
+    ];
+    let sheet = &object["drawing_sheet"];
+    if let Some(name) = sheet["name"].as_str() {
+        let mut scope = format!("Лист DWG: {name}");
+        let caption = &sheet["prominent_text"];
+        if caption["handle"] != object["native_id"] {
+            if let Some(label) = caption["text"].as_str() {
+                scope.push_str(&format!(". Крупная надпись на листе: {label}"));
             }
         }
-        if card["model_locator"]["record_schema"] == DWG_RECORD_SCHEMA {
-            let mut insert = object["dwg_insert"].clone();
-            insert["schema"] = json!(DWG_RECORD_SCHEMA);
-            card["indexed_engineering_record"] = insert;
+        lines.insert(1, scope);
+    }
+    let mut context_lines = Vec::new();
+    for (kind, label) in [
+        ("levels", "Уровень"),
+        ("spaces", "Помещение"),
+        ("systems", "Система"),
+        ("types", "Тип"),
+        ("families", "Семейство"),
+    ] {
+        if let Some(items) = object["model_context"][kind].as_array() {
+            for item in items {
+                if let (Some(name), Some(id)) = (item["name"].as_str(), item["native_id"].as_str())
+                {
+                    context_lines.push(format!("{label}: {name} (ID {id})"));
+                }
+            }
         }
-        if card["model_locator"]["record_schema"] == DWG_TABLE_ROW_SCHEMA {
-            let mut row = object["dwg_table_row"].clone();
-            row["schema"] = json!(DWG_TABLE_ROW_SCHEMA);
-            card["indexed_engineering_record"] = row;
+    }
+    let summary = if origin["provider"] == "les"
+        && origin["reader"]["format"] == "rvt"
+        && object["section"] == "elements"
+        && !context_lines.is_empty()
+    {
+        let label = object["name"]
+            .as_str()
+            .or_else(|| object["model_context"]["types"][0]["name"].as_str());
+        label
+            .map(|label| {
+                format!(
+                    "Объект Revit: {label}\n{}\nElementId: {}",
+                    context_lines.join("\n"),
+                    object["native_id"].as_str().unwrap()
+                )
+            })
+            .filter(|summary| summary.chars().count() <= 480)
+    } else {
+        None
+    };
+    lines.extend(context_lines);
+    if origin["provider"] != "les" {
+        fields(&origin["coverage"], "Покрытие чтения", &mut lines, 0)?;
+    }
+    for key in [
+        "identifiers",
+        "properties",
+        "units",
+        "evidence",
+        "value_semantics",
+        "quantity_eligible",
+    ] {
+        if let Some(value) = object.get(key) {
+            fields(value, key, &mut lines, 0)?;
         }
-        card["text"] = json!(lines.join("\n"));
-        Ok(card)
-    }).collect()
+    }
+    let mut card = json!({"model_locator":locator(snapshot,object),"relations_text":summary});
+    let project_data = crate::project_data::engineering_object(object);
+    if !crate::project_data::is_empty(&project_data) {
+        for entry in project_data["fields"].as_array().into_iter().flatten() {
+            if let Some(label) = entry["kind"]
+                .as_str()
+                .and_then(crate::project_data::field_label)
+            {
+                if let Some(value) = entry["value"].as_str() {
+                    lines.push(format!("{label}: {value}"));
+                }
+            }
+        }
+        card["project_data"] = project_data;
+    }
+    if origin["provider"] == "les" && origin["reader"]["format"] == "rvt" {
+        if let Some(parameters) = object["saved_parameters"].as_array() {
+            for (i, line) in parameters.iter().filter_map(rvt_parameter_line).enumerate() {
+                lines.push(format!("properties / parameters [{}]: {line}", i + 1));
+            }
+            card["indexed_engineering_record"] = json!({
+                "schema": RECORD_SCHEMA, "name": object["name"],
+                "properties": object["properties"], "parameters": parameters
+            });
+        }
+    }
+    if card["model_locator"]["record_schema"] == DWG_RECORD_SCHEMA {
+        let mut insert = object["dwg_insert"].clone();
+        insert["schema"] = json!(DWG_RECORD_SCHEMA);
+        card["indexed_engineering_record"] = insert;
+    }
+    if card["model_locator"]["record_schema"] == DWG_TABLE_ROW_SCHEMA {
+        let mut row = object["dwg_table_row"].clone();
+        row["schema"] = json!(DWG_TABLE_ROW_SCHEMA);
+        card["indexed_engineering_record"] = row;
+    }
+    card["text"] = json!(lines.join("\n"));
+    Ok(card)
 }
 pub fn convert(bytes: &[u8]) -> Result<Option<Value>> {
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
@@ -332,8 +392,113 @@ pub(crate) fn native_content(filename: &str, sha: &str, decoded: &Value) -> Resu
     content("les.engineering-reader.v1", &snapshot["origin"], cards)
 }
 
+pub(crate) fn native_folder_original_content(
+    filename: &str,
+    sha: &str,
+    decoded: &Value,
+    question: &str,
+) -> Result<Value> {
+    if decoded["schema"] != "les.engineering-reader.v1"
+        || decoded["coverage"]["status"] != "partial"
+        || !decoded["reader"].is_object()
+    {
+        return Err(INVALID);
+    }
+    validate_objects(decoded, 20_000)?;
+    let snapshot = json!({"origin":{"provider":"les","source":{"filename":filename,"sha256":sha},
+        "reader":decoded["reader"],"coverage":decoded["coverage"]}});
+    let query: String = question.trim().to_lowercase().chars().take(500).collect();
+    let terms: Vec<_> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(24)
+        .collect();
+    let objects = decoded["objects"].as_array().ok_or(INVALID)?;
+    let mut best = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        let card = project_card(&snapshot, object)?;
+        let record = card["text"].as_str().ok_or(INVALID)?;
+        let lower = record.to_lowercase();
+        let hits = terms
+            .iter()
+            .filter(|term| {
+                if term.chars().any(|c| c.is_numeric()) {
+                    lower
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word == **term)
+                } else {
+                    lower.contains(**term)
+                }
+            })
+            .count();
+        let score = (hits == terms.len() && lower.contains(&query), hits);
+        let position = best.partition_point(|(rank, _, _)| *rank >= score);
+        if position < 12 {
+            best.insert(position, (score, index, card));
+            best.truncate(12);
+        }
+    }
+    let (selected, cards): (Vec<_>, Vec<_>) = best
+        .into_iter()
+        .map(|(_, index, card)| (&objects[index], card))
+        .unzip();
+    let details = &decoded["coverage"]["details"];
+    let mut search = FolderSearchText::default();
+    for text in cards.iter().filter_map(|card| card["text"].as_str()) {
+        search.push(text);
+    }
+    let excerpt = folder_evidence::select(
+        &json!({"reader":decoded["reader"],"objects":selected}),
+        &json!(&cards),
+        question,
+    );
+    Ok(
+        json!({"text":search.text,"source_sha256":sha,"engineering_excerpt":excerpt,"engineering_coverage":{
+            "records_read":objects.len(),"records_indexed":search.records,
+            "records_omitted":details["records_omitted_by_index_limit"].as_u64().or_else(|| details["skipped_records"].as_u64()),
+            "reader_reported_gaps":details["reader_reported_gaps"] == true,
+            "reader_stop":details["reader_stop"],"text_truncated":search.records < objects.len(),
+        }}),
+    )
+}
+
+// Folder search reuses the records the decoder already returned. Bound the text
+// and its encoded worker reply separately so long escaped values cannot break framing.
+const FOLDER_SEARCH_TEXT_LIMIT: usize = 8 * 1024 * 1024;
+const FOLDER_SEARCH_JSON_LIMIT: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct FolderSearchText {
+    text: String,
+    records: usize,
+    encoded_bytes: usize,
+}
+
+impl FolderSearchText {
+    fn push(&mut self, record: &str) {
+        let separator = if self.records == 0 { "" } else { "\n\n" };
+        if self.text.len() + separator.len() + record.len() > FOLDER_SEARCH_TEXT_LIMIT {
+            return;
+        }
+        let encoded_bytes: usize = record
+            .bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                0..=31 => 6,
+                _ => 1,
+            })
+            .sum();
+        let encoded_bytes = self.encoded_bytes + separator.len() * 2 + encoded_bytes;
+        if encoded_bytes <= FOLDER_SEARCH_JSON_LIMIT {
+            self.text.push_str(separator);
+            self.text.push_str(record);
+            self.records += 1;
+            self.encoded_bytes = encoded_bytes;
+        }
+    }
+}
+
 pub(crate) fn native_dwg_search_content(decoded: &Value) -> Result<Value> {
-    const LIMIT: usize = 512 * 1024;
     if decoded["schema"] != "les.engineering-reader.v1"
         || decoded["reader"]["format"] != "dwg"
         || decoded["coverage"]["status"] != "partial"
@@ -343,33 +508,86 @@ pub(crate) fn native_dwg_search_content(decoded: &Value) -> Result<Value> {
     validate_objects(decoded, 20_000)?;
     let mut objects: Vec<_> = decoded["objects"].as_array().unwrap().iter().collect();
     objects.sort_by_key(|object| match object["section"].as_str() {
-        Some("layouts" | "layers") => 0,
-        Some("dwg_table_rows") => 1,
+        Some("layouts" | "dwg_table_rows") => 0,
         _ if object["properties"]["text"].is_string()
             || object["properties"]["attributes"].is_array() =>
         {
             1
         }
-        _ => 2,
+        Some("layers") => 2,
+        _ => 3,
     });
-    let mut text = String::new();
-    let mut indexed = 0;
+    let mut search = FolderSearchText::default();
     for object in &objects {
-        let record = dwg_search_record(object);
-        let separator = if text.is_empty() { "" } else { "\n\n" };
-        if text.len() + separator.len() + record.len() <= LIMIT {
-            text.push_str(separator);
-            text.push_str(&record);
-            indexed += 1;
-        }
+        search.push(&dwg_search_record(object));
     }
     let details = &decoded["coverage"]["details"];
-    Ok(json!({"text":text,"engineering_coverage":{
-        "records_read":objects.len(),"records_indexed":indexed,
-        "records_omitted":details["records_omitted_by_index_limit"].as_u64(),
-        "reader_reported_gaps":details["reader_reported_gaps"] == true,
-        "text_truncated":indexed < objects.len(),
-    }}))
+    let project_data = crate::project_data::engineering_objects(objects.iter().copied());
+    Ok(
+        json!({"text":search.text,"project_data":project_data,"engineering_coverage":{
+            "records_read":objects.len(),"records_indexed":search.records,
+            "records_omitted":details["records_omitted_by_index_limit"].as_u64(),
+            "reader_reported_gaps":details["reader_reported_gaps"] == true,
+            "text_truncated":search.records < objects.len(),
+        }}),
+    )
+}
+
+pub(crate) fn native_rvt_search_content(
+    filename: &str,
+    hash: &str,
+    decoded: &Value,
+) -> Result<Value> {
+    if decoded["schema"] != "les.engineering-reader.v1"
+        || decoded["reader"]["format"] != "rvt"
+        || decoded["coverage"]["status"] != "partial"
+    {
+        return Err(INVALID);
+    }
+    validate_objects(decoded, 20_000)?;
+    let snapshot = json!({"origin":{"provider":"les","source":{"filename":filename,"sha256":hash},
+        "reader":decoded["reader"],"coverage":decoded["coverage"]}});
+    let mut objects: Vec<_> = decoded["objects"].as_array().unwrap().iter().collect();
+    // Keep saved project records and sheet names searchable even when the element list fills the text budget.
+    objects.sort_by_key(|object| {
+        !matches!(
+            object["section"].as_str(),
+            Some("project_info" | "views" | "schedules")
+        )
+    });
+    let heading = format!("# {filename} — ");
+    let mut search = FolderSearchText::default();
+    for object in &objects {
+        // A complete record always needs room for its identifier and category.
+        if FOLDER_SEARCH_TEXT_LIMIT - search.text.len() < 32 {
+            break;
+        }
+        let card = project_card(&snapshot, object)?;
+        let record = card["text"].as_str().ok_or(INVALID)?;
+        let record = record.strip_prefix(&heading).unwrap_or(record);
+        let compact = record
+            .lines()
+            .enumerate()
+            .filter_map(|(index, line)| {
+                (index != 2 || line != "Сохранённые свойства объекта; прочитана часть файла.")
+                    .then_some(line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        search.push(&compact);
+    }
+    let project_data = crate::project_data::engineering_objects(objects.iter().copied());
+    let details = &decoded["coverage"]["details"];
+    Ok(
+        json!({"text":search.text,"source_sha256":hash,"project_data":project_data,"engineering_coverage":{
+            "records_read":objects.len(),"records_indexed":search.records,
+            "records_omitted":details["skipped_records"].as_u64(),
+            "reader_reported_gaps":details["reader_reported_gaps"] == true,
+            "reader_stop":details["reader_stop"].as_str().filter(|reason|
+                matches!(*reason, "time_limit" | "record_limit" | "reader_limit" | "reader_error")),
+            "text_truncated":search.records < objects.len(),
+        }}),
+    )
 }
 
 fn dwg_search_record(object: &Value) -> String {
@@ -434,6 +652,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_rvt_keeps_partial_records_when_full_document_projection_is_too_large() {
+        let body = "Original parameter ".repeat(1_850);
+        let mut objects: Vec<_> = (0..750).map(|id| json!({
+            "object_id":format!("elements:{id}"),"section":"elements","native_id":id.to_string(),
+            "properties":{"saved field":body}
+        })).collect();
+        objects.extend([
+            json!({"object_id":"project_info:751","section":"project_info","native_id":"751",
+                "properties":{"m_projectAddress":"12 Test Road"}}),
+            json!({"object_id":"elements:752","section":"elements","native_id":"752",
+                "properties":{"saved field":"Late valve actuator 7847"}}),
+        ]);
+        let decoded = json!({"schema":"les.engineering-reader.v1","reader":{"format":"rvt"},
+            "object_count":objects.len(),"objects":objects,"coverage":{"status":"partial",
+            "details":{"reader_stop":"time_limit","reader_reported_gaps":true}}});
+        let result = native_rvt_search_content("fixture.rvt", &"1".repeat(64), &decoded).unwrap();
+        let text = result["text"].as_str().unwrap();
+        assert!(text.contains("12 Test Road"));
+        assert!(text.contains("Original parameter"));
+        assert!(text.contains("Late valve actuator 7847"));
+        assert!((2 * 1024 * 1024..=FOLDER_SEARCH_TEXT_LIMIT).contains(&text.len()));
+        assert_eq!(result["engineering_coverage"]["records_read"], 752);
+        assert_eq!(result["engineering_coverage"]["reader_stop"], "time_limit");
+        assert_eq!(result["engineering_coverage"]["text_truncated"], true);
+        assert_eq!(
+            result["project_data"]["fields"][0]["source"]["native_id"],
+            "751"
+        );
+        let quote = native_folder_original_content(
+            "fixture.rvt",
+            &"1".repeat(64),
+            &decoded,
+            "Late valve actuator 7847",
+        )
+        .unwrap();
+        let cited = quote["text"].as_str().unwrap();
+        assert!(cited
+            .lines()
+            .take(6)
+            .any(|line| line.contains("Late valve actuator 7847")));
+        assert!(cited.lines().take(6).any(|line| line.contains("ID: 752")));
+    }
+
+    #[test]
     fn folder_dwg_indexes_late_labels_and_block_attributes_before_low_priority_objects() {
         let large_name = "Служебное обозначение".repeat(350);
         let mut objects: Vec<_> = (0..100).map(|id| json!({
@@ -461,13 +723,17 @@ mod tests {
         ] {
             assert!(text.contains(expected));
         }
-        assert!(text.len() <= 512 * 1024);
+        assert!(text.len() > 512 * 1024);
         assert!(!text.contains("Сохранённые координаты DWG"));
+        let layout = &value["project_data"]["fields"][0];
+        assert_eq!(layout["kind"], "layout_name");
+        assert_eq!(layout["value"], "Лист 204");
+        assert_eq!(layout["source"]["native_id"], "101");
         let coverage = &value["engineering_coverage"];
         assert_eq!(coverage["records_omitted"], 13);
         assert_eq!(coverage["records_read"], 104);
         assert_eq!(coverage["records_indexed"], text.split("\n\n").count());
-        assert_eq!(coverage["text_truncated"], true);
+        assert_eq!(coverage["text_truncated"], false);
     }
 
     #[test]

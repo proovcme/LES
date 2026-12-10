@@ -959,6 +959,14 @@ def test_folder_workspace_shares_origin_without_qdrant(gateway):
     original = folder / 'Проверка.txt'
     original.write_text('Исходная высота 17 метров.', encoding='utf-8')
     assert client.get('/folders/').status_code == 200
+    legacy_search = '/qdrant-visualizer/search.html?q=pressure&dataset=fixture'
+    link = client.get(legacy_search, follow_redirects=False)
+    assert link.status_code == 307 and link.headers['location'] == '/folders/?q=pressure&dataset=fixture'
+    user_headers = {'X-API-Key':'user-fixture'}
+    library_only = client.get(legacy_search, headers=user_headers, follow_redirects=False).raise_for_status()
+    assert 'id="lab-form"' in library_only.text
+    assert 'id="lab-mode"' not in library_only.text
+    assert client.get('/folders/api/status', headers=user_headers).status_code == 403
     assert client.get('/folders/app.js').status_code == 200
     renderer = client.get('/folders/forest3d.js').text
     for module in ('three.module.min.js', 'OrbitControls.js'):
@@ -974,6 +982,163 @@ def test_folder_workspace_shares_origin_without_qdrant(gateway):
     assert not (directory/'state/qdrant').exists()
 
 
+def test_folder_reuses_unchanged_files_across_roots_and_returns_public_workspace_evidence(gateway):
+    client, _, directory = gateway
+    alpha, beta = directory / 'Alpha', directory / 'Beta'
+    alpha.mkdir()
+    beta.mkdir()
+    existing = alpha / '001.txt'
+    existing.write_text('Резервная панель ОВ-673. Требование 31 Па.', encoding='utf-8')
+    (beta / '002.txt').write_text('Приёмка воздуховода ТК-881. Допуск 16 Па.', encoding='utf-8')
+    base = '/folders/api'
+
+    def scan(path, file_count, route):
+        response = client.post(base + route, json={'path':str(path)}) if path else client.post(base + route)
+        assert response.status_code == 202
+        def ready():
+            state = client.get(base + '/status').raise_for_status().json()
+            return state if state['phase'] == 'ready' and state['total_files'] == file_count else None
+        return wait_for(ready)
+
+    def lookup(query):
+        hits = client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+        return hits[0]
+
+    scan(alpha, 1, '/add-root')
+    first = lookup('ОВ-673')
+    status = scan(beta, 2, '/add-root')
+    assert status['text_total'] == 1
+    assert lookup('ОВ-673')['id'] == first['id']
+    kept = lookup('ТК-881')['id']
+    assert scan(None, 2, '/reindex')['text_total'] == 0
+    existing.write_text('Резервная панель ОВ-673. Уточнённое требование 35 Па.', encoding='utf-8')
+    assert scan(None, 2, '/reindex')['text_total'] == 1
+    assert lookup('ТК-881')['id'] == kept
+    assert lookup('ОВ-673')['id'] != first['id']
+    case = {'tool':'search_workspace','args':{'q':'ОВ-673'}}
+    answer = client.post('/api/rag/sources/call', json=case).raise_for_status().json()
+    folder = answer['result']['folder']
+    assert folder['documents'][0]['rel_path'].replace('\\', '/').endswith('Alpha/001.txt')
+    assert '35 Па' in folder['passages'][0]['text']
+    source = folder['passages'][0]['source']
+    assert source['source_sha256'] == hashlib.sha256(existing.read_bytes()).hexdigest()
+    assert client.get(source['url']).raise_for_status().content == existing.read_bytes()
+    restricted = client.post('/api/rag/sources/call', json=case, headers={'X-API-Key':'user-fixture'}).raise_for_status()
+    assert restricted.json()['result']['folder']['code'] == 'FOLDER_ADMIN_REQUIRED'
+
+
+def test_folder_reads_mime_in_saved_mail_and_inside_a_nested_archive(gateway):
+    from email.message import EmailMessage
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    client, _, directory = gateway
+    root = directory / 'Saved mail'
+    root.mkdir()
+    mail = EmailMessage()
+    mail['Subject'] = 'Re: notes'
+    mail.set_content('Quartz interlock approved.', cte='base64')
+    original = mail.as_bytes()
+    (root / '117.eml').write_bytes(original)
+    mail.set_content('Copper diaphragm tested.', cte='base64')
+    inner = BytesIO()
+    with ZipFile(inner, 'w') as archive:
+        archive.writestr('841.eml', mail.as_bytes())
+    with ZipFile(root / '713.zip', 'w') as archive:
+        archive.writestr('605.zip', inner.getvalue())
+    (root / '230.txt').write_text('Inspection register.', encoding='utf-8')
+    base = '/folders/api'
+
+    def search(query):
+        return client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+
+    def ready():
+        return wait_for(lambda: client.get(base + '/status').json()['phase'] == 'ready')
+
+    client.post(base + '/add-root', json={'path':str(root)}).raise_for_status()
+    ready()
+    kept, = search('Inspection register')
+    for query, name, contents in [
+        ('Quartz interlock','117.eml',original),
+        ('Copper diaphragm','713.zip',inner.getvalue()),
+    ]:
+        hit, = search(query)
+        assert hit['name'] == name
+        url = f'{base}/file/{hit["id"]}'
+        quote = client.post(url+'/ask', json={'question':query}).raise_for_status().json()
+        citation, = quote['citations']
+        assert query in citation['text']
+        params = {'sha256':quote['source_sha256'], 'attachment':'true'}
+        if name.endswith('.zip'):
+            params['member'] = citation['archive_member']
+        assert client.get(url+'/raw', params=params).raise_for_status().content == contents
+
+    with sqlite3.connect(directory / 'state/storage/folder-workspace/index.sqlite') as index:
+        index.execute("UPDATE workspace_scan SET recipe=REPLACE(recipe,'forest.readers.v4:','forest.readers.v3:')")
+        index.execute("UPDATE files_fts SET content='' WHERE rowid IN (SELECT id FROM files WHERE ext IN ('zip','eml'))")
+    client.post(base + '/reindex').raise_for_status()
+    ready()
+    assert search('Inspection register')[0]['id'] == kept['id']
+    assert search('Quartz interlock')[0]['name'] == '117.eml'
+    assert search('Copper diaphragm')[0]['name'] == '713.zip'
+
+
+def test_folder_reads_local_tar_rar_and_7z_without_extracting_entries(gateway):
+    import io
+    import struct
+    import tarfile
+    import zlib
+
+    program = (Path(os.environ['SystemRoot'])/'System32/tar.exe') if os.name == 'nt' else Path('/usr/bin/bsdtar')
+    if not program.is_file():
+        pytest.skip('Native bsdtar is required for these archive formats')
+    client, _, directory = gateway
+    root = directory / 'Compressed'
+    root.mkdir()
+    payload = b'Certified thermal table code VALVE-311.'
+    from zipfile import ZipFile
+    nested = io.BytesIO()
+    with ZipFile(nested, 'w') as archive:
+        archive.writestr('draft/pressure.txt', b'Inspection record INNER-681.')
+    with tarfile.open(root/'set.tgz', 'w:gz') as archive:
+        for path, content in [
+            ('./source/note.txt', payload), ('../discard.txt', b'OUTSIDE-12979'),
+            ('./source/inside.zip', nested.getvalue()),
+        ]:
+            member = tarfile.TarInfo(path)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    payload_rar = b'Client approval code WATER-442.'
+    def rar_header(kind, flags, body=b''):
+        fields = struct.pack('<BHH', kind, flags, len(body)+7) + body
+        return struct.pack('<H', zlib.crc32(fields) & 0xFFFF) + fields
+    member = b'folder/report.txt'
+    data = struct.pack('<IIBIIBBHI', len(payload_rar), len(payload_rar), 3,
+                      zlib.crc32(payload_rar), 0x52610000, 20, 0x30, len(member), 0o100644)
+    (root/'set.rar').write_bytes(b'Rar!\x1a\x07\0' + rar_header(0x73, 0, bytes(6))
+        + rar_header(0x74, 0x8000, data + member) + payload_rar + rar_header(0x7B, 0))
+    payload_seven = b'Specified pump type PUMP-118.'
+    (directory/'report.txt').write_bytes(payload_seven)
+    subprocess.run([str(program),'--format=7zip','-cf',str(root/'set.7z'),
+                    '-C',str(directory),'report.txt'], check=True, capture_output=True)
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=60)
+    for query, archive, contents in [('VALVE-311','set.tgz',payload), ('WATER-442','set.rar',payload_rar),
+                                      ('PUMP-118','set.7z',payload_seven), ('INNER-681','set.tgz',nested.getvalue())]:
+        hit, = client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+        assert hit['name'] == archive
+        path = f'{base}/file/{hit["id"]}'
+        quote = client.post(path+'/ask', json={'question':query}).raise_for_status().json()
+        assert query in quote['citations'][0]['text']
+        downloaded = client.get(path+'/raw', params={
+            'member':quote['citations'][0]['archive_member'], 'sha256':quote['source_sha256'],
+        }).raise_for_status()
+        assert downloaded.content == contents
+    assert not client.get(base + '/search', params={'q':'OUTSIDE-12979'}).raise_for_status().json()['hits']
+    assert not (directory/'discard.txt').exists()
+
+
 @pytest.fixture
 def folder_pdfium(monkeypatch):
     from tests.pdf_fixtures import pdfium_library
@@ -982,6 +1147,663 @@ def folder_pdfium(monkeypatch):
     if not library.is_file():
         pytest.skip('Packaged PDFium library required')
     monkeypatch.setenv('LES_NATIVE_PDFIUM', str(library))
+
+
+def test_folder_registry_overview_builds_from_the_index_without_a_model(folder_pdfium, gateway):
+    import csv
+    from io import StringIO
+    from openpyxl import load_workbook
+    from tests.test_light_native_chat_turn import folder_registry_fixture
+
+    client, _, directory = gateway
+    root = directory / 'Registry example'
+    folder_registry_fixture(root)
+    base = '/folders/api'
+
+    def published():
+        status = client.get(base + '/status').raise_for_status().json()
+        return status if status['phase'] == 'ready' else None
+
+    client.post(base + '/add-root', json={'path':str(root)}).raise_for_status()
+    status = wait_for(published, timeout=30)
+    overview = client.get(base + '/project-registry').raise_for_status().json()
+    assert overview['index_revision'] == status['index_revision']
+    assert (overview['row_count'],overview['contributing_files'],overview['invalid_files']) == (21,3,1)
+    assert overview['invalid_examples'] == ['099.bin']
+    groups = {group['title']:group for group in overview['groups']}
+    assert groups['Ведомость листов']['count'] == 19
+    assert len(groups['Ведомость листов']['preview'][0]['sources']) == 2
+    assert groups['Спецификация']['count'] == 2
+    pdf, = groups['Спецификация']['preview'][0]['sources']
+    assert pdf['href'].endswith('#page=1')
+    assert client.get(pdf['href']).raise_for_status().content == (root / '038.pdf').read_bytes()
+    export = client.get(overview['download']).raise_for_status().content
+    assert len(list(csv.DictReader(StringIO(export.decode('utf-8-sig')),delimiter=';'))) == 21
+    assert client.get(base+'/project-registry', headers={'X-API-Key':'user-fixture'}).status_code == 403
+
+    original = root / '011.xlsx'
+    book = load_workbook(original)
+    book.active['B2'] = 'Водопровод, уточнение'
+    book.save(original)
+    assert client.get(overview['download']).status_code == 409
+    client.post(base + '/reindex').raise_for_status()
+    status = wait_for(published,timeout=30)
+    latest = client.get(base + '/project-registry').raise_for_status().json()
+    assert latest['index_revision'] == status['index_revision'] != overview['index_revision']
+    assert latest['row_count'] == 22
+    assert 'Водопровод, уточнение' in client.get(latest['download']).raise_for_status().content.decode('utf-8-sig')
+
+
+def test_file_topics_persist_and_search_groups_files_with_summary(gateway):
+    client, _, directory = gateway
+    root = directory/'Registry'
+    root.mkdir()
+    (root/'01.txt').write_text('Приёмка насосного узла. Подпись контролёра на листе 5.', encoding='utf-8')
+    (root/'02.txt').write_text('Проверка датчика. Запись измерений в журнале.', encoding='utf-8')
+    originals = {file.name:file.read_bytes() for file in root.iterdir()}
+    base = '/folders/api'
+    def search(topic=None):
+        return client.get(base+'/search',params={} if topic is None else {'manual_topic':topic}).raise_for_status().json()['hits']
+    def ready():
+        return wait_for(lambda: client.get(base+'/status').json()['phase']=='ready')
+
+    client.post(base+'/add-root',json={'path':str(root)}).raise_for_status()
+    ready()
+    ids = {file['name']:file['id'] for file in search()}
+    for id in ids.values():
+        path = f'{base}/file/{id}/topics'
+        added = client.post(path,json={'topics':['Архив узла','архив узла','Контроль']}).raise_for_status().json()
+        assert added['topics']==['Архив узла','Контроль'] and added['summary']
+        assert client.post(path,json={'topics':['Чужая тема']},headers={'X-API-Key':'user-fixture'}).status_code==403
+    assert {file['name'] for file in search('архив узла')}==set(originals)
+    groups = client.get(base+'/forest').raise_for_status().json()['manual_topics']
+    assert {'key':'архив узла','label':'Архив узла','count':2} in groups
+    assert client.post(base+'/topics/rename',json={'key':'архив узла','label':'Контроль'}).status_code==409
+    renamed = client.post(base+'/topics/rename',json={'key':'архив узла','label':'Новый архив'}).raise_for_status().json()
+    assert renamed['count']==2
+    assert not search('архив узла')
+    assert {file['name'] for file in search('новый архив')}==set(originals)
+    client.post(f"{base}/file/{ids['01.txt']}/topics",json={'topics':['Насосы']}).raise_for_status()
+    assert {file['name'] for file in search('новый архив')}=={'02.txt'}
+    assert {file.name:file.read_bytes() for file in root.iterdir()}==originals
+
+    (root/'01.txt').write_text('Новая редакция записи о запуске насоса.',encoding='utf-8')
+    client.post(base+'/reindex').raise_for_status()
+    ready()
+    [hit] = search('насосы')
+    assert hit['id']!=ids['01.txt']
+    overview = client.get(base+'/project-registry').raise_for_status().json()
+    cards = {card['name']:card['annotations'] for card in overview['files']}
+    assert cards['01.txt']['topics']==['Насосы']
+    assert 'Новая редакция' in cards['01.txt']['summary']
+
+
+@pytest.fixture
+def forest_mcp_workspace(gateway):
+    from openpyxl import Workbook
+
+    client, _, directory = gateway
+    kept = directory / 'Документы'
+    other = directory / ('Документы архив' if os.name == 'nt' else 'Документы\\архив')
+    for root, title in [(kept, 'Монтаж насоса'), (other, 'Архив другой папки')]:
+        root.mkdir()
+        book = Workbook()
+        sheet = book.active
+        sheet.title = 'Ведомость листов'
+        sheet.append(['Лист', 'Наименование'])
+        sheet.append(['МП-712', title])
+        for row in range(2, 31):
+            sheet.append([f'ТУ-{row}', f'Лист {row}'])
+        book.save(root / ('монтаж.xlsx' if root == kept else 'архив.xlsx'))
+    (kept / 'приёмка.txt').write_text('Приёмка насоса. Проверено давление.', encoding='utf-8')
+    (kept / 'исходник.bin').write_bytes(b'\x00\xff')
+    for root in (kept, other):
+        client.post('/folders/api/add-root', json={'path':str(root)}).raise_for_status()
+
+    def published():
+        status = client.get('/folders/api/status').raise_for_status().json()
+        return status if status['phase'] == 'ready' else None
+
+    wait_for(published, timeout=30)
+    hit, = client.get('/folders/api/search', params={'q':'приёмка'}).raise_for_status().json()['hits']
+    client.post(f"/folders/api/file/{hit['id']}/topics",
+                json={'topics':['Пусконаладка','Контроль']}).raise_for_status()
+    return client, kept, other, published
+
+
+def test_forest_mcp_without_connected_folders_does_not_create_an_index(gateway):
+    client, _, directory = gateway
+    result = client.post('/api/rag/sources/call', json={
+        'tool':'list_forest_folders','args':{},
+    }).raise_for_status().json()['result']
+    assert result == {'folders':[], 'index_revision':None}
+    assert not (directory/'state/storage/folder-workspace/index.sqlite').exists()
+
+
+def test_forest_mcp_scope_registry_continuation_and_file_metadata(forest_mcp_workspace):
+    client, kept, other, published = forest_mcp_workspace
+    original = (kept/'монтаж.xlsx').read_bytes()
+
+    def call(tool, args, headers=None):
+        return client.post('/api/rag/sources/call', json={'tool':tool,'args':args}, headers=headers)
+
+    listing = call('list_forest_folders', {}).raise_for_status().json()
+    ids = {folder['name']:folder['folder_id'] for folder in listing['result']['folders']}
+    assert set(ids) == {kept.name, other.name}
+    assert str(kept.parent) not in json.dumps(listing, ensure_ascii=False)
+    selection = {'folder_ids':[ids[kept.name]]}
+    archive = {'folder_ids':[ids[other.name]]}
+    query = {'q':'МП-712', **selection}
+    found = call('search_workspace', query).raise_for_status().json()
+    assert set(found['result']) == {'folder','folders'}
+    assert {Path(source['doc_name']).name for source in found['sources']} == {'монтаж.xlsx'}
+    assert 'Архив другой папки' not in json.dumps(found, ensure_ascii=False)
+    assert found['result']['folder']['passages'][0]['source']['source_sha256'] == hashlib.sha256(original).hexdigest()
+
+    page = call('read_forest_registry', {**selection,'limit':1}).raise_for_status().json()['result']
+    revision = page['index_revision']
+    assert revision == listing['result']['index_revision'] == found['result']['folder']['index_revision']
+    cursor = page['next_cursor']
+    assert cursor
+    assert call('read_forest_registry', {**archive,'cursor':cursor}).status_code == 403
+    files = page['documents']
+    while page['next_cursor'] is not None:
+        page = call('read_forest_registry', {**selection,'limit':1,
+                    'cursor':page['next_cursor']}).raise_for_status().json()['result']
+        assert page['index_revision'] == revision
+        files.extend(page['documents'])
+        assert len(files) <= 3
+    files = {Path(file['name']).name:file for file in files}
+    assert set(files) == {'монтаж.xlsx','приёмка.txt','исходник.bin'}
+    book = files['монтаж.xlsx']
+    assert book['status'] == 'indexed_projection'
+    table, = book['project_data']['tables']
+    assert len(table['rows']) == 30
+    assert table['rows'][-1] == {'cells':['ТУ-30','Лист 30'],
+                                 'source':{'sheet':'Ведомость листов','row':31}}
+    assert client.get(book['source']['url']).raise_for_status().content == original
+    assert files['исходник.bin']['status'] == 'no_project_data'
+    assert files['исходник.bin']['project_data'] is None
+    all_files = call('read_forest_registry', {}).raise_for_status().json()['result']['documents']
+    assert len(all_files) == 4
+
+    identity = {'doc_id':files['приёмка.txt']['doc_id'], 'index_revision':revision}
+    metadata = call('read_forest_file_metadata', {**selection,**identity}).raise_for_status().json()['result']
+    assert 'Проверено давление' in metadata['summary']
+    assert metadata['manual_topics'] == ['Контроль','Пусконаладка']
+    assert 'suggested_topic' in metadata
+    assert call('read_forest_file_metadata', {**archive,**identity}).status_code == 404
+    assert call('read_forest_file_metadata', {'doc_id':identity['doc_id']}).status_code == 422
+    assert call('read_forest_registry', {'folder_ids':[]}).status_code == 422
+    assert call('read_forest_registry', {'folder_ids':['0'*64]}).status_code == 403
+    assert call('search_workspace', {**query,'dataset_id':'fixture'}).status_code == 422
+    for tool, args in [('list_forest_folders', {}), ('read_forest_registry', selection),
+                       ('read_forest_file_metadata', identity), ('search_workspace', query)]:
+        assert call(tool, args, {'X-API-Key':'user-fixture'}).status_code == 403
+        assert call(tool, args, {'Origin':'https://example.invalid'}).status_code == 403
+
+    (kept/'приёмка.txt').write_text('Новая редакция протокола приёмки.', encoding='utf-8')
+    assert call('read_forest_file_metadata', identity).status_code == 409
+    latest = call('read_forest_registry', selection).raise_for_status().json()['result']['documents']
+    changed, = [file for file in latest if file['doc_id'] == identity['doc_id']]
+    assert changed['status'] == 'FOLDER_SOURCE_CHANGED'
+    assert changed['project_data'] is None and changed['source'] is None
+
+    client.post('/folders/api/reindex').raise_for_status()
+    assert wait_for(published, timeout=30)['index_revision'] != revision
+    assert call('read_forest_registry', {**selection,'cursor':cursor}).status_code == 409
+    assert call('read_forest_file_metadata', identity).status_code == 409
+    assert (kept/'монтаж.xlsx').read_bytes() == original
+
+
+def test_forest_registry_over_native_stdio(forest_mcp_workspace, tmp_path):
+    import asyncio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    binary = os.getenv('LES_TEST_NATIVE_RUNTIME')
+    if not binary:
+        pytest.skip('Build the Rust runtime to verify the native MCP transport')
+    client, kept, _, _ = forest_mcp_workspace
+    state = tmp_path / 'stdio fixture'
+    state.mkdir()
+    (state/'launcher-status.json').write_text(json.dumps({
+        'schema':'les.light-launcher.v1', 'phase':'ready', 'instance_id':'fixture',
+        'api_url':str(client.base_url).rstrip('/'),
+    }), encoding='utf-8')
+    params = StdioServerParameters(command=binary, args=['--cli','mcp'], env={
+        **os.environ, 'LES_LIGHT_STATE':str(state), 'LES_LIGHT_MCP_API_KEY':'approved-fixture',
+    })
+
+    async def verify():
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                tools = {tool.name:tool for tool in (await session.list_tools()).tools}
+                for name in ('list_forest_folders','read_forest_registry','read_forest_file_metadata','search_workspace'):
+                    flags = tools[name].annotations
+                    assert flags.readOnlyHint and not flags.destructiveHint and not flags.openWorldHint
+
+                async def fetch(name, args=None):
+                    result = await session.call_tool(name, args)
+                    assert not result.isError, result.content
+                    return result.structuredContent['result']
+
+                folders = (await fetch('list_forest_folders'))['folders']
+                folder_id, = [folder['folder_id'] for folder in folders if folder['name'] == kept.name]
+                selection = {'folder_ids':[folder_id]}
+                page = await fetch('read_forest_registry', selection)
+                assert page['next_cursor'] is None and len(page['documents']) == 3
+                file, = [file for file in page['documents'] if file['name'].endswith('приёмка.txt')]
+                metadata = await fetch('read_forest_file_metadata', {
+                    **selection, 'doc_id':file['doc_id'], 'index_revision':page['index_revision'],
+                })
+                assert metadata['manual_topics'] == ['Контроль','Пусконаладка']
+                hits = await fetch('search_workspace', {**selection,'q':'МП-712'})
+                assert hits['folder']['total'] == 1
+                refused = await session.call_tool('read_forest_registry', {'folder_ids':['0'*64]})
+                assert refused.isError and 'TOOL_SCOPE_VIOLATION' in refused.content[0].text
+
+    asyncio.run(asyncio.wait_for(verify(), timeout=20))
+
+
+def test_folder_index_saves_project_data_with_pdf_pages_and_table_rows(folder_pdfium, gateway):
+    from docx import Document
+    from openpyxl import Workbook
+    from tests.pdf_fixtures import write_pdf
+    from tests.test_light_native_pdf_layout import grid
+
+    client, _, directory = gateway
+    root = directory / 'Project fixture'
+    root.mkdir()
+    pdf = write_pdf(root / 'drawings.pdf', [
+        b'BT /F1 11 Tf 20 270 Td (Project address: 12 Test Road) Tj 0 -18 Td (Sheet number: FP-02) Tj ET',
+        b'BT /F1 11 Tf 20 270 Td (Sheet title: Pump room section) Tj ET',
+    ])
+    grid(root / 'equipment.pdf')
+    grid(root / 'equipment-rotated.pdf', rotate=True)
+    word = Document()
+    word.add_paragraph('Адрес: абонентский адрес')
+    word.add_paragraph('Наименование объекта: Контрольная модель')
+    word.add_heading('Экспликация помещений', 2)
+    table = word.add_table(rows=2, cols=3)
+    for row, values in zip(table.rows, [('№ помещения', 'Наименование помещения', 'Площадь, м²'),
+                                        ('101', 'Тамбур', '12,5')]):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    word.save(root / 'rooms.docx')
+    book = Workbook()
+    book.remove(book.active)
+    specs = [
+        ('Состав проекта', ['Раздел', 'Шифр', 'Наименование'], ['АР', 'К-17', 'Архитектурные решения']),
+        ('Ведомость листов', ['Лист', 'Наименование'], ['ОВ-01', 'План вентиляции']),
+        ('Спецификация', ['Наименование', 'Количество', 'Ед. изм.'], ['Клапан', 0, 'шт.']),
+        ('Расчёт расхода', ['Помещение', 'Расчётный расход, м³/ч'], ['Тамбур', '=11+12']),
+    ]
+    for title, headers, values in specs:
+        sheet = book.create_sheet(title)
+        sheet.append(headers)
+        sheet.append(values)
+    book.save(root / 'register.xlsx')
+    (root / 'specification.csv').write_text('Наименование;Количество;Ед. изм.\nДатчик;0;шт.\n', encoding='utf-8')
+    (root / 'notes.txt').write_text('Шифр проекта: П-12\n', encoding='utf-8')
+
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    ids = {file['name']:file['id'] for file in client.get(base + '/search').raise_for_status().json()['hits']}
+
+    def project(name):
+        return client.get(f'{base}/file/{ids[name]}').raise_for_status().json()['project_data']
+
+    drawing = project(pdf.name)
+    assert drawing['source_sha256'] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+    assert [(field['kind'],field['value'],field['source']['page']) for field in drawing['fields']] == [
+        ('project_address','12 Test Road',1), ('sheet_number','FP-02',1),
+        ('sheet_title','Pump room section',2),
+    ]
+    table = project('equipment.pdf')['tables'][0]
+    assert table['kind'] == 'specification'
+    assert table['rows'][0] == {'source':{'page':1,'row':2}, 'cells':['1','Alpha item','pcs','17.25']}
+    rotated = project('equipment-rotated.pdf')['tables'][0]
+    assert rotated['rows'] == table['rows']
+    rooms = project('rooms.docx')
+    assert [field['kind'] for field in rooms['fields']] == ['project_name']
+    assert rooms['tables'][0]['kind'] == 'room_schedule'
+    assert rooms['tables'][0]['rows'][0]['cells'] == ['101','Тамбур','12,5']
+    workbook = project('register.xlsx')
+    assert [table['kind'] for table in workbook['tables']] == [
+        'project_contents', 'sheet_register', 'specification', 'calculation_table',
+    ]
+    assert workbook['tables'][1]['rows'][0] == {
+        'source':{'sheet':'Ведомость листов','row':2}, 'cells':['ОВ-01','План вентиляции'],
+    }
+    assert workbook['tables'][2]['rows'][0]['cells'][1] == 0
+    assert workbook['tables'][3]['rows'][0]['cells'][1] == {'formula_cache':'missing'}
+    csv = project('specification.csv')['tables'][0]
+    assert csv['kind'] == 'specification'
+    assert csv['rows'][0]['cells'] == ['Датчик', '0', 'шт.']
+    assert project('notes.txt')['fields'][0]['value'] == 'П-12'
+    for query, file in [('Pump room section', pdf.name), ('Тамбур', 'rooms.docx'),
+                        ('Клапан', 'register.xlsx'), ('Датчик', 'specification.csv')]:
+        hits = client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+        assert file in {hit['name'] for hit in hits}
+
+    pdf.unlink()
+    assert project(pdf.name) == drawing
+    assert client.get(f'{base}/file/{ids[pdf.name]}/project-data').raise_for_status().json() == drawing
+
+    write_pdf(pdf, [b'BT /F1 11 Tf 20 270 Td (Project address: 14 Test Road) Tj ET'])
+    client.post(base + '/reindex').raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    ids = {file['name']:file['id'] for file in client.get(base + '/search').raise_for_status().json()['hits']}
+    assert project(pdf.name)['fields'][0]['value'] == '14 Test Road'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX OCR fixture')
+def test_folder_index_runs_local_ocr_on_pdf_scans(folder_pdfium, monkeypatch, tmp_path, request):
+    from tests.pdf_fixtures import write_pdf
+
+    helper = tmp_path / 'fixture-ocr'
+    helper.write_text("#!/bin/sh\nprintf '%s\\n' 'Project code: CONTROL-42' 'Raster source Airway'\n", encoding='utf-8')
+    helper.chmod(0o755)
+    monkeypatch.setenv('LES_RUNTIME_HOME', str(tmp_path))
+    monkeypatch.setenv('LES_STATE_ROOT', str(tmp_path / 'state'))
+    monkeypatch.setenv('RAG_OCR_BACKEND', 'tesseract')
+    monkeypatch.setenv('RAG_OCR_TESSERACT_BIN', str(helper))
+    client, _, directory = request.getfixturevalue('gateway')
+    root = directory / 'PDF audit'
+    root.mkdir()
+    write_pdf(root / 'scan.pdf', ['Native text for the cover page', None])
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=20)
+    hit, = client.get(base + '/search', params={'q':'Airway'}).raise_for_status().json()['hits']
+    detail = client.get(f'{base}/file/{hit["id"]}').raise_for_status().json()
+    assert detail['file']['text_status'] == 'ocr'
+    assert 'Native text for the cover page' in detail['text_preview']
+    field, = detail['project_data']['fields']
+    assert (field['value'], field['source']['page']) == ('CONTROL-42', 2)
+
+
+def test_folder_search_adds_content_matches_after_exact_designations(gateway):
+    client, _, directory = gateway
+    root = directory / 'Messy archive'
+    root.mkdir()
+    (root / '123.txt').write_text('Предельный расход воздуха системы В1 составляет 165.', encoding='utf-8')
+    (root / '456.txt').write_text('В1. Паспорт вентилятора указывает напор 209.', encoding='utf-8')
+    (root / 'расход воздуха В10.txt').write_text('Расход воздуха системы В10 составляет 275.', encoding='utf-8')
+    (root / 'переслали черновик.txt').write_text('В этой версии оставлена только обложка.', encoding='utf-8')
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready')
+
+    def search(question):
+        return client.get(base + '/search', params={'q':question}).raise_for_status().json()['hits']
+
+    literal = search('расход воздуха В1')
+    assert literal[0]['name'] == '123.txt'
+    assert literal[0]['match_kind'] in {'exact', 'hybrid'}
+    assert not any(hit['match_kind'] != 'semantic' and 'В10' in hit['name'] for hit in literal)
+    combined = search('где расход воздуха и напор вентилятора В1')
+    assert {hit['name'] for hit in combined if hit['match_kind'] == 'partial'} == {'123.txt', '456.txt'}
+    hit = next(hit for hit in combined if hit['name'] == '123.txt')
+    quote = client.post(f'{base}/file/{hit["id"]}/ask', json={'question':'расход воздуха В1'}).raise_for_status().json()
+    assert any('165' in citation['text'] for citation in quote['citations'])
+
+
+def test_folder_search_recovers_russian_word_forms_and_quotes_original(gateway):
+    client, _, directory = gateway
+    root = directory / 'Word forms'
+    root.mkdir()
+    (root / '034.txt').write_text('Клапаны вентиляции рассчитаны на давление 617 Па.', encoding='utf-8')
+    (root / '035.txt').write_text('Обмеры и обходы выполнены по плану.', encoding='utf-8')
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready')
+    question = 'Что предусмотрено клапанами?'
+    hits = client.get(base + '/search', params={'q':question}).raise_for_status().json()['hits']
+    assert hits[0]['name'] == '034.txt' and hits[0]['match_kind'] == 'partial'
+    reply = client.post(f'{base}/file/{hits[0]["id"]}/ask', json={'question':question}).raise_for_status().json()
+    assert any('Клапаны вентиляции' in citation['text'] for citation in reply['citations'])
+
+
+def test_folder_search_reads_publications_and_preserves_section_addresses(gateway):
+    from zipfile import ZipFile
+    from tests.test_light_native_format_conversion import deck
+
+    client, _, directory = gateway
+    root = directory / 'Formats'
+    root.mkdir()
+    with ZipFile(root / '300.epub', 'w') as package:
+        package.writestr('mimetype', 'application/epub+zip')
+        package.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>')
+        package.writestr('OPS/book.opf', '''<package><manifest>
+            <item id="a" href="Section%20A.xhtml" media-type="application/xhtml+xml"/>
+            <item id="b" href="SectionB.xhtml" media-type="application/xhtml+xml"/>
+            <item id="external" href="https://example.invalid/never-fetch.xhtml" media-type="application/xhtml+xml"/>
+            </manifest><spine><itemref idref="b"/><itemref idref="external"/><itemref idref="a"/></spine></package>''')
+        package.writestr('OPS/Section A.xhtml', '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html><body><h1>Проверка насоса</h1><p>Предел <em>подачи</em> РН-918 &mdash; 23.</p></body></html>')
+        package.writestr('OPS/SectionB.xhtml', '<html><body><h1>Порядок испытаний</h1><p>Первый раздел в порядке чтения.</p><script>Script-only 9312</script></body></html>')
+    (root / '301.fb2').write_text('''<?xml version="1.0" encoding="windows-1251"?>
+        <FictionBook><body><section id="evidence"><title><p>Отчёт</p></title>
+        <p>Порог освещённости БФ-341 равен 540.</p></section></body></FictionBook>''', encoding='cp1251')
+    with ZipFile(root / '302.odt', 'w') as package:
+        package.writestr('mimetype', 'application/vnd.oasis.opendocument.text')
+        package.writestr('content.xml', '''<office:document-content xmlns:office="o" xmlns:text="t">
+            <office:body><office:text><text:p>Сечения трубы ВТ-628 сверены.</text:p>
+            <office:annotation><text:p>Скрытая пометка ПР-971</text:p></office:annotation></office:text></office:body></office:document-content>''')
+    with ZipFile(root / '303.odp', 'w') as package:
+        package.writestr('mimetype', 'application/vnd.oasis.opendocument.presentation')
+        package.writestr('content.xml', '''<office:document-content xmlns:office="o" xmlns:text="t" xmlns:draw="d">
+            <office:body><office:presentation><draw:page draw:name="Введение"><text:p>Обложка</text:p></draw:page>
+            <draw:page draw:name="Давление"><text:p>Клапан КШ-053 принимает 61 кПа.</text:p></draw:page>
+            </office:presentation></office:body></office:document-content>''')
+    presentation = deck(root / '304.pptx', order=('r10',))
+    with ZipFile(presentation, 'a') as package:
+        package.writestr('ppt/slides/_rels/slide10.xml.rels', '<Relationships><Relationship Id="note" Type="x/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>')
+        package.writestr('ppt/notesSlides/notesSlide1.xml', '<a:notes xmlns:a="a"><a:p><a:t>Маркер КС-518 из заметок</a:t></a:p></a:notes>')
+    (root / '305.html').write_text('''<html><title>Страница проекта</title><body><main>
+        <p>Резервная панель ЭЛ-620 подготовлена.</p><script>Script-only 9763</script>
+        </main></body></html>''', encoding='utf-8')
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=60)
+
+    def search(query):
+        return client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+
+    for query, file, address in [
+        ('РН-918', '300.epub', 'OPS/Section A.xhtml'),
+        ('БФ-341', '301.fb2', '#evidence'),
+        ('ВТ-628', '302.odt', 'content.xml'),
+        ('КШ-053', '303.odp', 'content.xml#slide=2'),
+        ('КС-518', '304.pptx', 'ppt/slides/slide10.xml'),
+        ('ЭЛ-620', '305.html', 'body'),
+    ]:
+        matches = [hit for hit in search(query) if hit['name'] == file]
+        hit, = matches
+        reply = client.post(f'{base}/file/{hit["id"]}/ask', json={'question':query}).raise_for_status().json()
+        original = (root / file).read_bytes()
+        assert reply['source_sha256'] == hashlib.sha256(original).hexdigest()
+        assert reply['citations'][0]['section_address'] == address
+        assert query in reply['citations'][0]['text']
+        raw = f'{base}/file/{hit["id"]}/raw'
+        params = {'sha256':reply['source_sha256'], 'attachment':'true'}
+        download = client.get(raw, params=params).raise_for_status()
+        assert download.content == original
+        assert download.headers['content-type'] == 'application/octet-stream'
+        assert download.headers['content-disposition'].startswith("attachment; filename*=UTF-8''")
+        if file.endswith('.epub'):
+            assert reply['citations'][0]['locator'] == 'Проверка насоса'
+            assert 'Разделов пропущено: 1' in reply['coverage_note']
+            preview = client.get(f'{base}/file/{hit["id"]}').raise_for_status().json()['text_preview']
+            assert preview.index('Порядок испытаний') < preview.index('Проверка насоса')
+            (root / file).write_bytes(original + b'new revision')
+            assert client.get(raw, params=params).status_code == 409
+    assert not search('Script-only 9312')
+    assert not search('Script-only 9763')
+    assert not search('Скрытая пометка ПР-971')
+
+
+def test_semantic_folder_action_requires_a_local_assignment_without_changing_normal_search(gateway):
+    client, _, directory = gateway
+    root = directory / 'Semantic'
+    root.mkdir()
+    (root / 'source.txt').write_text('Проектный допуск 42 мм.', encoding='utf-8')
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready')
+    response = client.post(base + '/search/semantic', params={'q':'допуск'})
+    assert response.status_code == 422 and 'Назначьте локальную модель' in response.text
+    normal = client.get(base + '/search', params={'q':'допуск'}).raise_for_status().json()
+    assert normal['hits'][0]['name'] == 'source.txt'
+
+
+def test_folder_indexes_zip_members_and_downloads_only_the_verified_original(folder_pdfium, gateway):
+    from docx import Document
+    from io import BytesIO
+    from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+    from tests.pdf_fixtures import write_pdf
+
+    client, _, directory = gateway
+    root = directory / 'Archive files'
+    root.mkdir()
+    saved_doc = BytesIO()
+    word = Document()
+    word.add_paragraph('Valve routing confirmation 932 Pascal.')
+    word.save(saved_doc)
+    pdf = write_pdf(directory / 'embedded.pdf', ['Discharge table allowance 924 Pascal.'])
+    book = BytesIO()
+    with ZipFile(book, 'w') as package:
+        package.writestr('mimetype', 'application/epub+zip')
+        package.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+        package.writestr('book.opf', '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>')
+        package.writestr('a.xhtml', '<html><body><p>Уставка реле МТ-719 составляет 24 вольта.</p></body></html>')
+    original = root / 'folder-001.zip'
+    record = 'Инженерный отчёт. Компенсатор допускает перемещение 834 мм.'.encode()
+    with ZipFile(original, 'w', compression=ZIP_DEFLATED) as archive:
+        archive.writestr('sections/Примечание.txt', record)
+        archive.writestr('drawings/Описание.docx', saved_doc.getvalue())
+        archive.writestr('drawings/Лист.pdf', pdf.read_bytes())
+        archive.writestr('../outside.txt', 'Forbidden escape 92874')
+        symlink = ZipInfo('linked.txt')
+        symlink.create_system = 3
+        symlink.external_attr = 0o120777 << 16
+        archive.writestr(symlink, 'sections/Примечание.txt')
+        archive.writestr('tools/runner.exe', b'Executable payload')
+        archive.writestr('records/Обучение.epub', book.getvalue())
+    sha = hashlib.sha256(original.read_bytes()).hexdigest()
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=60)
+    for query, locator in [
+        ('компенсатор допускает перемещение 834', 'sections/Примечание.txt'),
+        ('valve routing confirmation 932', 'drawings/Описание.docx'),
+        ('discharge table allowance 924', 'drawings/Лист.pdf'),
+        ('уставка реле МТ-719', 'records/Обучение.epub'),
+    ]:
+        hit, = client.get(base + '/search', params={'q':query}).raise_for_status().json()['hits']
+        assert hit['name'] == original.name
+        reply = client.post(f'{base}/file/{hit["id"]}/ask', json={'question':query}).raise_for_status().json()
+        assert reply['source_sha256'] == sha and reply['citations'][0]['locator'].endswith(locator)
+    endpoint = f'{base}/file/{hit["id"]}'
+    detail = client.get(endpoint).raise_for_status().json()
+    assert detail['archive_read']['indexed_names'] == 5
+    assert detail['archive_read']['indexed_texts'] == 4
+    assert detail['archive_read']['skipped'] == 3
+    assert not list((directory / 'state/storage/folder-workspace/index.archive-tmp').glob('zip-*'))
+    assert client.get(base + '/search', params={'q':'Forbidden escape 92874'}).raise_for_status().json()['hits'] == []
+    downloaded = client.get(endpoint + '/raw', params={'member':0, 'sha256':sha}).raise_for_status()
+    assert downloaded.content == record
+    assert downloaded.headers['content-disposition'].startswith("attachment; filename*=UTF-8''")
+    assert client.get(endpoint + '/raw', params={'member':3, 'sha256':sha}).status_code == 422
+    assert client.get(endpoint + '/raw', params={'member':4, 'sha256':sha}).status_code == 422
+    assert not (directory / 'outside.txt').exists()
+    with ZipFile(original, 'w') as archive:
+        archive.writestr('sections/Примечание.txt', 'Revised contents')
+    assert client.get(endpoint + '/raw', params={'member':0, 'sha256':sha}).status_code == 409
+
+
+def test_folder_reads_a_zip64_within_existing_archive_budgets(gateway, monkeypatch):
+    import zipfile
+
+    client, _, directory = gateway
+    root = directory / 'ZIP64'
+    root.mkdir()
+    original = root / 'archive.zip'
+    payload = 'Пробный проход клапана МД-286 завершён.'.encode()
+    with monkeypatch.context() as zip_fixture:
+        zip_fixture.setattr(zipfile, 'ZIP64_LIMIT', 1)
+        with zipfile.ZipFile(original, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('stage/result.txt', payload)
+    contents = original.read_bytes()
+    marker = contents.rindex(b'PK\x06\x06')
+    oversized = bytearray(contents)
+    oversized[marker + 24:marker + 40] = (1 << 60).to_bytes(8, 'little') * 2
+    (root / 'over-budget.zip').write_bytes(oversized)
+
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=60)
+    hit, = client.get(base + '/search', params={'q':'МД-286'}).raise_for_status().json()['hits']
+    assert hit['name'] == original.name
+    endpoint = f'{base}/file/{hit["id"]}'
+    quote = client.post(endpoint + '/ask', json={'question':'МД-286'}).raise_for_status().json()
+    assert quote['citations'][0]['archive_member'] == 0
+    sha = hashlib.sha256(contents).hexdigest()
+    assert quote['source_sha256'] == sha
+    assert client.get(endpoint + '/raw', params={'member':0, 'sha256':sha}).raise_for_status().content == payload
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX OCR fixture')
+def test_folder_index_continues_pdf_ocr_and_opens_the_verified_late_page(folder_pdfium, monkeypatch, tmp_path, request):
+    import sys
+    from tests.pdf_fixtures import write_pdf
+
+    helper = tmp_path / 'fixture-ocr'
+    calls = tmp_path / 'ocr-calls.txt'
+    helper.write_text(f'''#!{sys.executable}
+from pathlib import Path
+import sys
+from PIL import Image
+with Image.open(sys.argv[1]) as page:
+    r, g, b = page.convert("RGB").getpixel((page.width // 2, page.height // 2))
+with open({str(calls)!r}, "a") as log:
+    log.write("page\\n")
+print("Project code: CONTROL-88\\nRaster duct allowance 721" if r > 200 and g < 80 else "Scanned archive cover")
+''', encoding='utf-8')
+    helper.chmod(0o755)
+    monkeypatch.setenv('LES_RUNTIME_HOME', str(tmp_path))
+    monkeypatch.setenv('LES_STATE_ROOT', str(tmp_path / 'state'))
+    monkeypatch.setenv('RAG_OCR_BACKEND', 'tesseract')
+    monkeypatch.setenv('RAG_OCR_TESSERACT_BIN', str(helper))
+    monkeypatch.setenv('RAG_OCR_DPI', '72')
+    client, _, directory = request.getfixturevalue('gateway')
+    root = directory / 'PDF audit'
+    root.mkdir()
+    pdf = write_pdf(root / '000247.pdf', ['Native cover title', *([None] * 24),
+        b'1 0 0 rg 0 0 300 300 re f', 'Native appendix title'])
+    base = '/folders/api'
+    client.post(base + '/switch-root', json={'path':str(root)}).raise_for_status()
+    wait_for(lambda: client.get(base + '/status').json().get('phase') == 'ready', timeout=60)
+
+    hit, = client.get(base + '/search', params={'q':'Raster duct allowance 721'}).raise_for_status().json()['hits']
+    detail = client.get(f'{base}/file/{hit["id"]}').raise_for_status().json()
+    assert detail['pdf_read']['recognized_pages'] == 25
+    assert detail['pdf_read']['deferred_pages'] == 0
+    assert any(field['value'] == 'CONTROL-88' and field['source']['page'] == 26
+        for field in detail['project_data']['fields'])
+    before = len(calls.read_text().splitlines())
+    quote = client.post(f'{base}/file/{hit["id"]}/ask', json={'question':'Raster duct allowance 721'}).raise_for_status().json()
+    assert [(citation['page'], citation['locator']) for citation in quote['citations']] == [(26, 'Страница PDF 26')]
+    assert len(calls.read_text().splitlines()) == before + 1
+    raw = f'{base}/file/{hit["id"]}/raw'
+    expected = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    assert quote['source_sha256'] == expected
+    assert client.get(raw, params={'sha256':expected}).raise_for_status().content == pdf.read_bytes()
+    write_pdf(pdf, ['Revised PDF contents'])
+    assert client.get(raw, params={'sha256':expected}).status_code == 409
 
 
 def test_folder_search_reads_late_pdf_pages_with_no_qdrant(folder_pdfium, gateway):

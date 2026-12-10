@@ -31,6 +31,7 @@
   const disabled = $derived(workspace.busy || workspace.contextChanging || workspace.uploading || workspace.closing || actionBusy || workspace.loading);
   const scopeLabel = $derived(workspace.session?.scope.document_ids?.length ? `Выбрано документов: ${workspace.session.scope.document_ids.length}`
     : workspace.session?.scope.scope_type === 'mixed' ? 'Проект и наборы'
+    : workspace.session?.scope.scope_type === 'folders' ? `Папки · ${workspace.session.scope.folder_roots?.length ?? 0}`
     : workspace.session?.scope.project_ids.length ? 'Документы проекта'
     : workspace.session?.scope.dataset_ids.length
     ? workspace.session.scope.dataset_ids.map((id) => workspace.datasets.find((item) => item.id === id)?.name || 'Набор недоступен').join(', ')
@@ -67,8 +68,13 @@
             sessionStorage.removeItem('les.folder.attachment');
             if (selected !== localFile || !/^\d+$/.test(localFile)) throw new Error('Некорректный номер файла.');
             const base = '/folders/api/file/' + localFile;
-            const detail = await request<{file:{name:string}}>(base);
+            const detail = await request<{file:{name:string; ext:string}}>(base);
+            if (['dwg', 'rvt', 'ifc'].includes(detail.file.ext)) {
+              await workspace.attachFolderSource(localFile);
+              return;
+            }
             const response = await fetch(base + '/raw?attachment=true');
+            if (response.status === 409) throw new Error('Папка или оригинал изменились. Обновите каталог и выберите файл снова.');
             if (response.status === 413) throw new Error('Файл больше 50 МБ. Для него доступен поиск цитат в папке.');
             if (!response.ok) throw new Error('Оригинал файла недоступен.');
             await workspace.attach(new File([await response.blob()], detail.file.name));

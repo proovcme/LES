@@ -138,7 +138,7 @@ impl<'a> Ocr<'a> {
             Engine::Tesseract { language, mode } => {
                 let mut command = Command::new(self.helper);
                 command
-                    .arg(path)
+                    .arg(winrt_path(&path.canonicalize().map_err(|_| FAILED)?))
                     .args(["stdout", "-l", language, "--psm"])
                     .arg(mode.to_string());
                 command

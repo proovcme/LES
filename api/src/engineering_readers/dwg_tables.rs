@@ -152,7 +152,7 @@ fn into_objects(
                 .filter_map(|c| c.layer)
                 .chain(table.table_layer)
                 .collect::<BTreeSet<_>>();
-            let source_handle = if table.method == "table_block" {
+            let source_handle = if matches!(table.method, "table_block" | "table_definition") {
                 table.handle
             } else {
                 anchor.handle
@@ -426,7 +426,11 @@ fn grid<'a>(
         && rows.len() >= 3
         && rows[0].iter().flatten().count() == 1
         && rows[1].iter().filter(|column| !column.is_empty()).count() >= 2
-        && merged_top()
+        && (merged_top()
+            || rows[0]
+                .iter()
+                .flatten()
+                .any(|cell| les_core::project_data::table_kind(&plain(cell.raw), &[]).is_some()))
     {
         table_title = rows
             .remove(0)
@@ -659,17 +663,18 @@ pub(super) fn objects(
         .iter()
         .filter_map(|block| {
             string(&block["name"]).filter(|name| name.starts_with("*T"))?;
-            string(&block["handle"])
+            Some((string(&block["handle"])?, block))
         })
-        .collect::<BTreeSet<_>>();
+        .collect::<BTreeMap<_, _>>();
     for entry in elements {
         if let Some(owner) = string(&entry["ownerBlockRecordSoftId"])
-            .filter(|id| owners.contains(id) || table_blocks.contains(id))
+            .filter(|id| owners.contains(id) || table_blocks.contains_key(id))
         {
             by_owner.entry(owner).or_default().push(entry);
         }
     }
     let mut result = Vec::new();
+    let mut placed_blocks = BTreeSet::new();
     for (&owner, entries) in by_owner
         .iter()
         .filter(|(owner, _)| owners.contains(**owner))
@@ -680,13 +685,17 @@ pub(super) fn objects(
             .filter(|e| e["type"] == "ACAD_TABLE")
             .filter_map(|entry| {
                 if let Some(table) = native(entry, owner) {
+                    if let Some(block) = string(&entry["blockRecordHandle"]) {
+                        placed_blocks.insert(block);
+                    }
                     return Some(table);
                 }
                 let block =
-                    string(&entry["blockRecordHandle"]).filter(|h| table_blocks.contains(h))?;
+                    string(&entry["blockRecordHandle"]).filter(|h| table_blocks.contains_key(h))?;
                 let content = by_owner.get(block)?;
                 let mut tables = grid_tables(owner, content, &labels(content), Some(entry));
                 if tables.len() == 1 {
+                    placed_blocks.insert(block);
                     tables.pop()
                 } else {
                     None
@@ -721,6 +730,28 @@ pub(super) fn objects(
             {
                 result.extend(rows);
             }
+        }
+    }
+    // Some readers expose the saved *T grid but omit its owning ACAD_TABLE.
+    // Keep that definition, with no claimed placement on a drawing sheet.
+    for (owner, block) in table_blocks {
+        if placed_blocks.contains(owner) {
+            continue;
+        }
+        let Some(entries) = by_owner.get(owner) else {
+            continue;
+        };
+        let mut tables = grid_tables(owner, entries, &labels(entries), Some(block));
+        if tables.len() != 1 {
+            continue;
+        }
+        let mut table = tables.pop().unwrap();
+        table.method = "table_definition";
+        let rows = into_objects(table, sheets, layer_handles, 0);
+        if rows.len() <= max_rows.saturating_sub(result.len())
+            && rows.iter().all(|row| row.to_string().len() <= 64 * 1024)
+        {
+            result.extend(rows);
         }
     }
     result
@@ -803,6 +834,22 @@ mod tests {
             preview_rows[0]["dwg_table_row"]["layers"],
             json!(["Labels", "Main"])
         );
+        elements.pop();
+        let definition_rows = objects(
+            &elements,
+            &[json!({"paperSpaceTableId":"A"})],
+            &[json!({"handle":"PV","name":"*T1"})],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            100,
+        );
+        assert_eq!(definition_rows.len(), 2);
+        assert_eq!(definition_rows[0]["native_id"], "PV");
+        assert_eq!(
+            definition_rows[0]["dwg_table_row"]["method"],
+            "table_definition"
+        );
+        assert!(definition_rows[0]["drawing_sheet"].is_null());
     }
 
     #[test]
