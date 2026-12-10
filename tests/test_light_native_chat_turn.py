@@ -324,7 +324,9 @@ def test_selected_folders_send_verified_registry_rows_to_the_model(native_turn, 
         wait_for(lambda: turn.client.get('/folders/api/status').json()['phase']=='ready')
 
     roots = turn.client.get('/folders/api/connected-roots').raise_for_status().json()
-    assert set(roots) == {str(kept.resolve()),str(excluded.resolve())}
+    assert len(roots) == 2
+    kept_root, = [root for root in roots if Path(root).samefile(kept)]
+    assert any(Path(root).samefile(excluded) for root in roots)
     # Keep the original file and row projection, and isolate the row index
     # from unstructured text. The catalog belongs to this test only.
     with sqlite3.connect(turn.state/'storage/folder-workspace/index.sqlite') as index:
@@ -332,7 +334,7 @@ def test_selected_folders_send_verified_registry_rows_to_the_model(native_turn, 
     query = 'Как называется лист МК-117?'
     turn.scripts.append({'text':'Подающий коллектор [Источник 1].'})
     result = turn.client.post('/api/chat',json={'question':query,'mode':'search','retrieval_mode':'hybrid',
-        'scope':{'scope_type':'folders','folder_roots':[str(kept.resolve())]},
+        'scope':{'scope_type':'folders','folder_roots':[kept_root]},
     }).raise_for_status().json()
     request = json.dumps(turn.seen[-1]['messages'],ensure_ascii=False)
     assert query in request
@@ -344,7 +346,7 @@ def test_selected_folders_send_verified_registry_rows_to_the_model(native_turn, 
     assert turn.client.get(row['url']).raise_for_status().content==(kept/'021.xlsx').read_bytes()
 
     session = turn.client.post('/api/workspace/sessions',json={'title':'Папки'}).raise_for_status().json()
-    scope = {'scope_type':'folders','folder_roots':[str(kept.resolve())]}
+    scope = {'scope_type':'folders','folder_roots':[kept_root]}
     turn.client.patch(f"/api/workspace/sessions/{session['session_id']}",json={'scope':scope}).raise_for_status()
     saved = turn.client.get(f"/api/workspace/sessions/{session['session_id']}").raise_for_status().json()
     assert saved['scope']['folder_roots']==scope['folder_roots']

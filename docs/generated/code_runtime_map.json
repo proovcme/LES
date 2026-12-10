@@ -5974,7 +5974,7 @@
         "tests/test_light_native_word_window.py",
         "tools/evaluate_part_reader_chat.py"
       ],
-      "lines": 763,
+      "lines": 765,
       "module": "tests.test_light_native_chat_turn",
       "outbound": [
         "backend/light_qdrant_runtime.py",
@@ -8199,7 +8199,7 @@
     "registered_api_routes": 0,
     "test_or_tool_only": 373,
     "tracked_python_files": 479,
-    "tracked_python_lines": 98482
+    "tracked_python_lines": 98484
   },
   "warnings": []
 }

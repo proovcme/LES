@@ -1296,7 +1296,7 @@ def test_forest_mcp_scope_registry_continuation_and_file_metadata(forest_mcp_wor
     query = {'q':'МП-712', **selection}
     found = call('search_workspace', query).raise_for_status().json()
     assert set(found['result']) == {'folder','folders'}
-    assert {source['doc_name'].split('/')[-1] for source in found['sources']} == {'монтаж.xlsx'}
+    assert {Path(source['doc_name']).name for source in found['sources']} == {'монтаж.xlsx'}
     assert 'Архив другой папки' not in json.dumps(found, ensure_ascii=False)
     assert found['result']['folder']['passages'][0]['source']['source_sha256'] == hashlib.sha256(original).hexdigest()
 
@@ -1313,7 +1313,7 @@ def test_forest_mcp_scope_registry_continuation_and_file_metadata(forest_mcp_wor
         assert page['index_revision'] == revision
         files.extend(page['documents'])
         assert len(files) <= 3
-    files = {file['name'].split('/')[-1]:file for file in files}
+    files = {Path(file['name']).name:file for file in files}
     assert set(files) == {'монтаж.xlsx','приёмка.txt','исходник.bin'}
     book = files['монтаж.xlsx']
     assert book['status'] == 'indexed_projection'
